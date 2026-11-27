@@ -18,6 +18,7 @@ func (w *bufferedResponseWriter) Header() http.Header {
 }
 
 func (w *bufferedResponseWriter) Write(bytes []byte) (int, error) {
+	w.WriteHeader(http.StatusOK)
 	w.data = append(w.data, bytes...)
 	return len(bytes), nil
 }
@@ -35,7 +36,11 @@ func (w *bufferedResponseWriter) WriteToResponse(rw http.ResponseWriter) (int, e
 			h.Add(k, v)
 		}
 	}
+	w.WriteHeader(http.StatusOK)
 	rw.WriteHeader(w.statusCode)
+	if len(w.data) == 0 {
+		return 0, nil
+	}
 	return rw.Write(w.data)
 }
 

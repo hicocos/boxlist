@@ -1,7 +1,7 @@
 package db
 
 import (
-	"fmt"
+	"context"
 	stdpath "path"
 	"strings"
 
@@ -12,13 +12,28 @@ import (
 	"gorm.io/gorm"
 )
 
+// Storage paths use byte-wise comparison, independent of the database locale.
+func searchPathColumn(name string) string {
+	col := columnName(name)
+	switch conf.Conf.Database.Type {
+	case "mysql":
+		return "CAST(" + col + " AS BINARY)"
+	case "postgres":
+		return col + ` COLLATE "C"`
+	default:
+		return col + " COLLATE BINARY"
+	}
+}
+
 func whereInParent(parent string) *gorm.DB {
 	if parent == "/" {
 		return db.Where("1 = 1")
 	}
-	return db.Where(fmt.Sprintf("%s LIKE ?", columnName("parent")),
-		fmt.Sprintf("%s/%%", parent)).
-		Or(fmt.Sprintf("%s = ?", columnName("parent")), parent)
+	// Every descendant starts with parent + "/". In byte order the first
+	// string after that entire prefix is parent + "0" (the byte after '/').
+	col := searchPathColumn("parent")
+	return db.Where(col+" = ?", parent).
+		Or(col+" >= ? AND "+col+" < ?", parent+"/", parent+"0")
 }
 
 func CreateSearchNode(node *model.SearchNode) error {
@@ -31,51 +46,49 @@ func BatchCreateSearchNodes(nodes *[]model.SearchNode) error {
 
 func DeleteSearchNodesByParent(path string) error {
 	path = utils.FixAndCleanPath(path)
-	err := db.Where(whereInParent(path)).Delete(&model.SearchNode{}).Error
-	if err != nil {
-		return err
-	}
 	dir, name := stdpath.Dir(path), stdpath.Base(path)
-	return db.Where(fmt.Sprintf("%s = ? AND %s = ?",
-		columnName("parent"), columnName("name")),
-		dir, name).Delete(&model.SearchNode{}).Error
+	return db.Where(whereInParent(path)).
+		Or(searchPathColumn("parent")+" = ? AND "+searchPathColumn("name")+" = ?", dir, name).
+		Delete(&model.SearchNode{}).Error
 }
 
 func ClearSearchNodes() error {
 	return db.Where("1 = 1").Delete(&model.SearchNode{}).Error
 }
 
+func CountSearchNodes(ctx context.Context) (uint64, error) {
+	var count int64
+	err := db.WithContext(ctx).Model(&model.SearchNode{}).Count(&count).Error
+	return uint64(count), err
+}
+
 func GetSearchNodesByParent(parent string) ([]model.SearchNode, error) {
 	var nodes []model.SearchNode
-	if err := db.Where(fmt.Sprintf("%s = ?",
-		columnName("parent")), parent).Find(&nodes).Error; err != nil {
+	if err := db.Where(searchPathColumn("parent")+" = ?", parent).Find(&nodes).Error; err != nil {
 		return nil, err
 	}
 	return nodes, nil
 }
 
-func SearchNode(req model.SearchReq, useFullText bool) ([]model.SearchNode, int64, error) {
-	var searchDB *gorm.DB
+var likeEscaper = strings.NewReplacer("!", "!!", "%", "!%", "_", "!_")
+
+func SearchNode(ctx context.Context, req model.SearchReq, useFullText bool) ([]model.SearchNode, int64, error) {
+	searchDB := db.WithContext(ctx).Model(&model.SearchNode{}).Where(whereInParent(req.Parent))
 	if !useFullText || conf.Conf.Database.Type == "sqlite3" {
-		keywordsClause := db.Where("1 = 1")
 		for _, keyword := range strings.Fields(req.Keywords) {
-			keywordsClause = keywordsClause.Where("name LIKE ?", fmt.Sprintf("%%%s%%", keyword))
+			searchDB = searchDB.Where("name LIKE ? ESCAPE '!'", "%"+likeEscaper.Replace(keyword)+"%")
 		}
-		searchDB = db.Model(&model.SearchNode{}).Where(whereInParent(req.Parent)).Where(keywordsClause)
 	} else {
 		switch conf.Conf.Database.Type {
 		case "mysql":
-			searchDB = db.Model(&model.SearchNode{}).Where(whereInParent(req.Parent)).
-				Where("MATCH (name) AGAINST (? IN BOOLEAN MODE)", "'*"+req.Keywords+"*'")
+			searchDB = searchDB.Where("MATCH (name) AGAINST (? IN BOOLEAN MODE)", "'*"+req.Keywords+"*'")
 		case "postgres":
-			searchDB = db.Model(&model.SearchNode{}).Where(whereInParent(req.Parent)).
-				Where("to_tsvector(name) @@ to_tsquery(?)", strings.Join(strings.Fields(req.Keywords), " & "))
+			searchDB = searchDB.Where("to_tsvector(name) @@ plainto_tsquery(?)", req.Keywords)
 		}
 	}
 
 	if req.Scope != 0 {
-		isDir := req.Scope == 1
-		searchDB.Where(db.Where("is_dir = ?", isDir))
+		searchDB = searchDB.Where("is_dir = ?", req.Scope == 1)
 	}
 
 	var count int64
@@ -83,7 +96,8 @@ func SearchNode(req model.SearchReq, useFullText bool) ([]model.SearchNode, int6
 		return nil, 0, errors.Wrapf(err, "failed get search items count")
 	}
 	var files []model.SearchNode
-	if err := searchDB.Order("name asc").Offset((req.Page - 1) * req.PerPage).Limit(req.PerPage).
+	if err := searchDB.Order("name asc").Order(searchPathColumn("parent")).Order(searchPathColumn("name")).
+		Offset((req.Page - 1) * req.PerPage).Limit(req.PerPage).
 		Find(&files).Error; err != nil {
 		return nil, 0, err
 	}

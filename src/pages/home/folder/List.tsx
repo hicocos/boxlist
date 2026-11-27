@@ -5,8 +5,8 @@ import {
   createSignal,
   For,
   Show,
+  on,
   onMount,
-  untrack,
 } from "solid-js"
 import { useT, useRouter } from "~/hooks"
 import {
@@ -27,34 +27,8 @@ import { bus } from "~/utils"
 import { markPrimaryReady } from "~/app/primary-ready"
 import { GalleryEntry, ReaderEntry } from "../reader-entry"
 import { uxText } from "~/utils/ux"
-import { parseFileSortState } from "~/utils/file-sort"
+import { loadSortState, saveSortState } from "~/utils/file-sort"
 import "./file-rows.css"
-
-export interface SortState {
-  orderBy: string
-  reverse: boolean
-}
-
-const SORT_KEY_PREFIX = "dir_sort_"
-
-export function saveSortState(dir: string, state: SortState) {
-  try {
-    localStorage.setItem(`${SORT_KEY_PREFIX}${dir}`, JSON.stringify(state))
-  } catch (err) {
-    console.warn("failed to save sort config:", err)
-  }
-}
-
-export function loadSortState(dir: string): SortState | null {
-  try {
-    const item = localStorage.getItem(`${SORT_KEY_PREFIX}${dir}`)
-    if (!item) return null
-    return parseFileSortState(item)
-  } catch (err) {
-    console.warn("failed to read sort config:", err)
-    return null
-  }
-}
 
 export const ListTitle = (props: {
   sortCallback: (orderBy: OrderBy, reverse?: boolean) => void
@@ -71,19 +45,25 @@ export const ListTitle = (props: {
   )
   const [reverse, setReverse] = createSignal(props.initialReverse ?? false)
 
-  createEffect(() => {
-    if (props.initialOrder !== undefined) {
-      setOrderBy(props.initialOrder)
-      setReverse(props.initialReverse ?? false)
-    }
-  })
+  createEffect(
+    on(
+      [pathname, () => props.initialOrder, () => props.initialReverse],
+      ([, field, descending]) => {
+        setOrderBy(field)
+        setReverse(descending ?? false)
+      },
+    ),
+  )
 
-  createEffect(() => {
-    if (orderBy()) {
-      saveSortState(pathname(), { orderBy: orderBy()!, reverse: reverse() })
-      untrack(() => props.sortCallback(orderBy()!, reverse()))
-    }
-  })
+  const changeSort = (field: OrderBy) => {
+    const descending = field === orderBy() && !reverse()
+    batch(() => {
+      setOrderBy(field)
+      setReverse(descending)
+      saveSortState(pathname(), { orderBy: field, reverse: descending })
+      props.sortCallback(field, descending)
+    })
+  }
 
   const sortButton = (col: Col, label: () => string) => (
     <button
@@ -100,15 +80,7 @@ export const ListTitle = (props: {
           ? uxText("切换为降序", "sort descending", "切換為降序")
           : uxText("切换为升序", "sort ascending", "切換為升序")
       }`}
-      onClick={() =>
-        batch(() => {
-          if (col.name === orderBy()) setReverse(!reverse())
-          else {
-            setOrderBy(col.name)
-            setReverse(false)
-          }
-        })
-      }
+      onClick={() => changeSort(col.name)}
     >
       <span class="ux-sort-label">{label()}</span>
       <span
@@ -183,22 +155,14 @@ const ListLayout = () => {
   const { registerSelectContainer, captureContentMenu } = useSelectWithMouse()
   registerSelectContainer()
 
-  onMount(() => {
-    const saved = loadSortState(pathname())
-    if (saved) {
-      setInitialOrder(saved.orderBy as OrderBy)
-      setInitialReverse(saved.reverse)
-      sortObjs(saved.orderBy as OrderBy, saved.reverse)
-    }
-  })
-
-  createEffect(() => {
-    const length = objStore.objs.length
-    untrack(() => {
-      const saved = loadSortState(pathname())
-      if (length && saved) sortObjs(saved.orderBy as OrderBy, saved.reverse)
-    })
-  })
+  createEffect(
+    on([pathname, () => objStore.objs.length], ([directory, length]) => {
+      const saved = loadSortState(directory)
+      setInitialOrder(saved?.orderBy)
+      setInitialReverse(saved?.reverse ?? false)
+      if (length && saved) sortObjs(saved.orderBy, saved.reverse)
+    }),
+  )
 
   const onDragOver = (e: DragEvent) => {
     const items = Array.from(e.dataTransfer?.items ?? [])

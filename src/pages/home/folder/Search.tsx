@@ -146,11 +146,13 @@ const SearchResult = (props: {
   )
 }
 
-const SearchSession = (props: { directory: string; identity: string }) => {
+const SearchSession = (props: { path: string; identity: string }) => {
   const t = useT()
   searchSessions.account(props.identity)
   const initial =
-    searchSessions.get(props.identity, props.directory) ?? emptySearchState()
+    searchSessions.get(props.identity, props.path) ?? emptySearchState()
+  const directory = () =>
+    objStore.state === State.File ? pathDir(props.path) || "/" : props.path
   const [state, setState] = createSignal(initial)
   let body: HTMLDivElement | undefined
 
@@ -186,12 +188,12 @@ const SearchSession = (props: { directory: string; identity: string }) => {
         })
       }
       if (!leaving && searchAccountKey(me()) === props.identity) {
-        searchSessions.put(props.identity, props.directory, next)
+        searchSessions.put(props.identity, props.path, next)
       }
     },
   )
   const draftQuery = createMemo(() =>
-    queryFromDraft(state().draft, props.directory),
+    queryFromDraft(state().draft, directory()),
   )
   const loading = () => state().status === "loading"
   const retained = () => {
@@ -289,7 +291,7 @@ const SearchSession = (props: { directory: string; identity: string }) => {
     }, 0)
   }
   const submit = () => {
-    if (draftQuery().keywords) void controller.submit(props.directory)
+    if (draftQuery().keywords) void controller.submit(directory())
   }
   const changePage = (page: number) => {
     void controller.page(page)
@@ -307,8 +309,8 @@ const SearchSession = (props: { directory: string; identity: string }) => {
     rememberScroll()
     controller.setView({ focusPath: path })
     controller.cancel()
-    // Keep the source directory's open state for browser Back/return-to-directory.
-    searchSessions.put(props.identity, props.directory, {
+    // Browser Back restores the dialog on the page where the search started.
+    searchSessions.put(props.identity, props.path, {
       ...controller.getState(),
       open: true,
     })
@@ -318,9 +320,7 @@ const SearchSession = (props: { directory: string; identity: string }) => {
   const handler = (name: string) => {
     if (name === "search") open()
   }
-  const isSubDir = createMemo(
-    () => props.directory !== "/" && props.directory !== "",
-  )
+  const isSubDir = () => directory() !== "/"
   const moveResultFocus = (delta: number) => {
     if (!body) return false
     const rows = Array.from(
@@ -556,16 +556,16 @@ const SearchSession = (props: { directory: string; identity: string }) => {
                   type="button"
                   class="search-range-pill"
                   aria-pressed={state().draft.range === "current"}
-                  title={props.directory}
+                  title={directory()}
                   onClick={() => {
                     controller.setDraft({ range: "current" })
                     if (draftQuery().keywords && state().submitted) submit()
                   }}
                 >
                   {uxText(
-                    `当前目录：${props.directory.split("/").filter(Boolean).pop() || "/"}`,
-                    `This folder: ${props.directory.split("/").filter(Boolean).pop() || "/"}`,
-                    `目前目錄：${props.directory.split("/").filter(Boolean).pop() || "/"}`,
+                    `当前目录：${directory().split("/").filter(Boolean).pop() || "/"}`,
+                    `This folder: ${directory().split("/").filter(Boolean).pop() || "/"}`,
+                    `目前目錄：${directory().split("/").filter(Boolean).pop() || "/"}`,
                   )}
                 </button>
               </div>
@@ -698,17 +698,14 @@ const SearchSession = (props: { directory: string; identity: string }) => {
 
 const Search = () => {
   const { pathname } = useRouter()
-  const directory = createMemo(() =>
-    objStore.state === State.File ? pathDir(pathname()) : pathname(),
-  )
   const session = createMemo(() =>
-    JSON.stringify([searchAccountKey(me()), directory()]),
+    JSON.stringify([searchAccountKey(me()), pathname()]),
   )
   return (
     <Show when={session()} keyed>
       {(key) => {
-        const [identity, dir] = JSON.parse(key) as [string, string]
-        return <SearchSession identity={identity} directory={dir} />
+        const [identity, path] = JSON.parse(key) as [string, string]
+        return <SearchSession identity={identity} path={path} />
       }}
     </Show>
   )

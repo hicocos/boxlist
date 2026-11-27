@@ -16,7 +16,13 @@ import {
 } from "@hope-ui/solid"
 import { createMemo, createSignal, For, onCleanup, Show } from "solid-js"
 import { useFetch, usePath, useRouter, useT } from "~/hooks"
-import { objStore, selectableObjs, selectedObjs, State, userCan } from "~/store"
+import {
+  hasSelectableTargets,
+  objStore,
+  selectedObjs,
+  State,
+  userCan,
+} from "~/store"
 import { bus, fsBatchRename, handleRespWithNotifySuccess } from "~/utils"
 import { RenameObj, StoreObj } from "~/types"
 import { uxText } from "~/utils/ux"
@@ -50,11 +56,7 @@ export const BatchRename = () => {
   const contextValid = () =>
     permitted() &&
     pathname() === directory() &&
-    sources().length > 0 &&
-    sources().every(
-      (obj, i) =>
-        selectableObjs().includes(obj) && obj.name === sourceNames()[i],
-    )
+    hasSelectableTargets(sources(), sourceNames())
   const options = () => ({
     type: type(),
     source: srcName(),

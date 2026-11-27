@@ -13,6 +13,7 @@ function Html(props: { children?: string | ArrayBuffer }) {
         h="$full"
         rounded="$lg"
         shadow="$md"
+        sandbox="allow-scripts"
         srcdoc={text(encoding())}
       />
       <Show when={!isString}>

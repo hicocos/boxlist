@@ -25,7 +25,7 @@ import { uxText } from "~/utils/ux"
 import { asyncPool } from "~/utils/async_pool"
 import { createStore } from "solid-js/store"
 import { UploadFileProps, StatusBadge } from "./types"
-import { File2Upload, traverseFileTree } from "./util"
+import { droppedFiles, selectedFile, type UploadSource } from "./util"
 import { SelectWrapper } from "~/components"
 import { getUploads } from "./uploads"
 
@@ -86,87 +86,95 @@ const UploadFile = (props: UploadFileProps & { onRetry?: () => void }) => {
   )
 }
 
+function createUploadRow(source: UploadSource, directory: string) {
+  const [state, setState] = createStore<UploadFileProps>({
+    path: source.path,
+    size: source.file.size,
+    progress: 0,
+    speed: 0,
+    status: "pending",
+  })
+  return {
+    file: source.file,
+    directory,
+    state,
+    setState,
+  }
+}
+
+type UploadRow = ReturnType<typeof createUploadRow>
+
 const Upload = () => {
   const t = useT()
   const { pathname } = useRouter()
   const { refresh } = usePath()
   const [drag, setDrag] = createSignal(false)
   const [uploading, setUploading] = createSignal(false)
-  const [uploadFiles, setUploadFiles] = createStore<{
-    uploads: UploadFileProps[]
-  }>({
-    uploads: [],
-  })
-  const allDone = () => {
-    return uploadFiles.uploads.every(({ status }) =>
-      ["success", "error"].includes(status),
-    )
-  }
+  const [rows, setRows] = createSignal<UploadRow[]>([])
+  const finished = (row: UploadRow) =>
+    row.state.status === "success" || row.state.status === "error"
+  const allDone = () => rows().every(finished)
   let fileInput!: HTMLInputElement
   let folderInput!: HTMLInputElement
-  // keep the File handles around so a failed row can be retried in place
-  const fileMap = new Map<string, File>()
-  const handleAddFiles = async (files: File[]) => {
-    if (files.length === 0) return
-    setUploading(true)
-    for (const file of files) {
-      const upload = File2Upload(file)
-      fileMap.set(upload.path, file)
-      setUploadFiles("uploads", (uploads) => [...uploads, upload])
-    }
-    for await (const ms of asyncPool(3, files, handleFile)) {
-      console.log(ms)
-    }
-    refresh()
-    // 再次延迟刷新一次，以便能看到后端异步生成的 BT 文件（如 189/189pc 驱动的 .cas.torrent）
-    setTimeout(() => refresh(undefined, true), 5000)
-  }
-  const setUpload = (path: string, key: keyof UploadFileProps, value: any) => {
-    setUploadFiles("uploads", (upload) => upload.path === path, key, value)
-  }
 
-  // All upload methods are available by default
   const uploaders = getUploads()
   const [curUploader, setCurUploader] = createSignal(uploaders[0])
-  // multipart sessions are synchronous pipelines with their own progress and
-  // retry semantics; "add as task" does not apply to them
   const asTaskUnsupported = () => curUploader()?.name === "Multipart"
-  const retryFile = (path: string) => {
-    const file = fileMap.get(path)
-    if (!file) return
-    setUpload(path, "msg", "")
-    setUpload(path, "progress", 0)
-    setUpload(path, "speed", 0)
-    handleFile(file)
-  }
-  const handleFile = async (file: File) => {
-    const path = file.webkitRelativePath ? file.webkitRelativePath : file.name
-    setUpload(path, "status", "uploading")
-    const uploadPath = pathJoin(pathname(), path)
-    try {
-      const err = await curUploader()
-        .upload(
-          uploadPath,
-          file,
-          (key, value) => {
-            setUpload(path, key, value)
-          },
-          asTaskUnsupported() ? false : uploadConfig.asTask,
-          uploadConfig.overwrite,
-          uploadConfig.rapid,
-        )
-        .catch((err) => err)
-      if (!err) {
-        setUpload(path, "status", "success")
-        setUpload(path, "progress", 100)
-      } else {
-        setUpload(path, "status", "error")
-        setUpload(path, "msg", err.message)
+
+  const runUploads = async (batch: UploadRow[]) => {
+    const directory = batch[0].directory
+    const uploader = curUploader().upload
+    const asTask = !asTaskUnsupported() && uploadConfig.asTask
+    const { overwrite, rapid } = uploadConfig
+    const uploadRow = async ({ file, state, setState }: UploadRow) => {
+      setState({ status: "uploading", msg: "", progress: 0, speed: 0 })
+      try {
+        const target = pathJoin(directory, state.path)
+        const err = await uploader(target, file, setState, asTask, overwrite, rapid)
+        if (err) throw err
+        setState({ status: "success", progress: 100 })
+        return true
+      } catch (error) {
+        setState({
+          status: "error",
+          msg: error instanceof Error ? error.message : String(error),
+        })
+        return false
       }
-    } catch (e: any) {
-      console.error(e)
-      setUpload(path, "status", "error")
-      setUpload(path, "msg", e.message)
+    }
+    let changed = false
+    for await (const success of asyncPool(3, batch, uploadRow)) {
+      if (success) changed = true
+    }
+    if (changed && pathname() === directory) {
+      void refresh()
+      // Some drivers publish a torrent sidecar shortly after the upload.
+      setTimeout(() => {
+        if (pathname() === directory) void refresh(undefined, true)
+      }, 5000)
+    }
+  }
+
+  const addFiles = (files: UploadSource[], directory: string) => {
+    if (!files.length) return
+    const batch = files.map((source) => createUploadRow(source, directory))
+    setRows((previous) => previous.concat(batch))
+    setUploading(true)
+    void runUploads(batch)
+  }
+
+  const handleDrop = async (event: DragEvent) => {
+    event.preventDefault()
+    event.stopPropagation()
+    setDrag(false)
+    const directory = pathname()
+    if (!event.dataTransfer) return
+    try {
+      const files = await droppedFiles(event.dataTransfer)
+      if (files.length) addFiles(files, directory)
+      else notify.warning(t("home.upload.no_files_drag"))
+    } catch (error) {
+      notify.error(error instanceof Error ? error.message : String(error))
     }
   }
   return (
@@ -204,12 +212,7 @@ const Upload = () => {
               <Button
                 colorScheme="accent"
                 onClick={() => {
-                  setUploadFiles("uploads", (_uploads) =>
-                    _uploads.filter(
-                      ({ status }) => !["success", "error"].includes(status),
-                    ),
-                  )
-                  console.log(uploadFiles.uploads)
+                  setRows((previous) => previous.filter((row) => !finished(row)))
                 }}
               >
                 {t("home.upload.clear_done")}
@@ -224,11 +227,11 @@ const Upload = () => {
                 </Button>
               </Show>
             </HStack>
-            <For each={uploadFiles.uploads}>
-              {(upload) => (
+            <For each={rows()}>
+              {(row) => (
                 <UploadFile
-                  {...upload}
-                  onRetry={() => retryFile(upload.path)}
+                  {...row.state}
+                  onRetry={() => void runUploads([row])}
                 />
               )}
             </For>
@@ -241,8 +244,7 @@ const Upload = () => {
           ref={fileInput}
           display="none"
           onChange={(e) => {
-            // @ts-ignore
-            handleAddFiles(Array.from(e.target.files ?? []))
+            addFiles(Array.from(e.currentTarget.files ?? [], selectedFile), pathname())
           }}
         />
         <Input
@@ -253,8 +255,7 @@ const Upload = () => {
           ref={folderInput}
           display="none"
           onChange={(e) => {
-            // @ts-ignore
-            handleAddFiles(Array.from(e.target.files ?? []))
+            addFiles(Array.from(e.currentTarget.files ?? [], selectedFile), pathname())
           }}
         />
         <VStack
@@ -272,33 +273,7 @@ const Upload = () => {
           onDragLeave={() => {
             setDrag(false)
           }}
-          onDrop={async (e: DragEvent) => {
-            e.preventDefault()
-            e.stopPropagation()
-            setDrag(false)
-            const res: File[] = []
-            const items = Array.from(e.dataTransfer?.items ?? [])
-            const files = Array.from(e.dataTransfer?.files ?? [])
-            let itemLength = items.length
-            const folderEntries = []
-            for (let i = 0; i < itemLength; i++) {
-              const item = items[i]
-              const entry = item.webkitGetAsEntry()
-              if (entry?.isFile) {
-                res.push(files[i])
-              } else if (entry?.isDirectory) {
-                folderEntries.push(entry)
-              }
-            }
-            for (const entry of folderEntries) {
-              const innerFiles = await traverseFileTree(entry)
-              res.push(...innerFiles)
-            }
-            if (res.length === 0) {
-              notify.warning(t("home.upload.no_files_drag"))
-            }
-            handleAddFiles(res)
-          }}
+          onDrop={handleDrop}
         >
           <Show
             when={!drag()}

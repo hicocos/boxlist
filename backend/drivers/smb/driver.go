@@ -160,12 +160,20 @@ func (d *SMB) Copy(ctx context.Context, srcObj, dstDir model.Obj) error {
 }
 
 func (d *SMB) Remove(ctx context.Context, obj model.Obj) error {
+	return d.remove(ctx, obj, obj.IsDir())
+}
+
+func (d *SMB) RemoveEmptyDir(ctx context.Context, obj model.Obj) error {
+	return d.remove(ctx, obj, false)
+}
+
+func (d *SMB) remove(ctx context.Context, obj model.Obj, recursive bool) error {
 	if err := d.checkConn(ctx); err != nil {
 		return err
 	}
 	var err error
 	fullPath := obj.GetPath()
-	if obj.IsDir() {
+	if recursive {
 		err = d.fs.RemoveAll(fullPath)
 	} else {
 		err = d.fs.Remove(fullPath)

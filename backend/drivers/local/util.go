@@ -26,6 +26,53 @@ import (
 )
 
 const thumbPrefix = "openlist_thumb_"
+const uploadDirPrefix = ".openlist-upload-"
+
+var activeUploadDirs sync.Map
+
+// A normal file can be published by rename. Linked files and files carrying
+// additional metadata keep their inode, and are written only after validation.
+func publishUpload(staged, dst string) error {
+	info, err := os.Lstat(dst)
+	if errors.Is(err, fs.ErrNotExist) {
+		return os.Rename(staged, dst)
+	}
+	if err != nil {
+		return err
+	}
+	if info.IsDir() {
+		return errs.NotFile
+	}
+	// Opening without truncation also checks the existing file's write access.
+	out, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE, 0666)
+	if err != nil {
+		return err
+	}
+	if canReplaceUpload(dst, staged, info) {
+		if err := out.Close(); err != nil {
+			return err
+		}
+		if err := os.Chmod(staged, info.Mode().Perm()); err != nil {
+			return err
+		}
+		return os.Rename(staged, dst)
+	}
+	in, err := os.Open(staged)
+	if err != nil {
+		out.Close()
+		return err
+	}
+	defer in.Close()
+	written, err := utils.CopyWithBuffer(out, in)
+	if err == nil {
+		var target fs.FileInfo
+		target, err = out.Stat()
+		if err == nil && target.Mode().IsRegular() {
+			err = out.Truncate(written)
+		}
+	}
+	return errors.Join(err, out.Close())
+}
 
 func isSymlinkDir(f fs.FileInfo, path string) bool {
 	if f.Mode()&os.ModeSymlink == os.ModeSymlink ||
@@ -109,6 +156,13 @@ func readDir(dirname string) ([]fs.FileInfo, error) {
 	if err != nil {
 		return nil, err
 	}
+	list = slices.DeleteFunc(list, func(f fs.FileInfo) bool {
+		if !strings.HasPrefix(f.Name(), uploadDirPrefix) {
+			return false
+		}
+		_, staging := activeUploadDirs.Load(filepath.Join(dirname, f.Name()))
+		return staging
+	})
 	sort.Slice(list, func(i, j int) bool { return list[i].Name() < list[j].Name() })
 	return list, nil
 }
@@ -195,8 +249,9 @@ func (d *Local) getThumb(ctx context.Context, file model.Obj) (*bytes.Buffer, *s
 }
 
 type DirectoryMap struct {
-	root string
-	data sync.Map
+	writeMu sync.Mutex
+	root    string
+	data    sync.Map
 }
 
 type DirectoryNode struct {
@@ -243,27 +298,45 @@ func (m *DirectoryMap) Delete(path string) {
 	m.data.Delete(path)
 }
 
-func (m *DirectoryMap) Clear() {
-	m.data.Clear()
+func (m *DirectoryMap) reset(root string) error {
+	m.writeMu.Lock()
+	defer m.writeMu.Unlock()
+	m.root = root
+	return m.recalculate()
 }
 
 func (m *DirectoryMap) RecalculateDirSize() error {
-	m.Clear()
+	m.writeMu.Lock()
+	defer m.writeMu.Unlock()
+	return m.recalculate()
+}
+
+func (m *DirectoryMap) recalculate() error {
+	m.data.Clear()
 	if m.root == "" {
-		return fmt.Errorf("root path is not set")
+		return nil
 	}
+	_, err := m.CalculateDirSize(m.root)
+	return err
+}
 
-	size, err := m.CalculateDirSize(m.root)
-	if err != nil {
-		return err
+func (m *DirectoryMap) update(dirs ...string) {
+	m.writeMu.Lock()
+	defer m.writeMu.Unlock()
+	for _, dir := range dirs {
+		for !m.Has(dir) {
+			parent := filepath.Dir(dir)
+			if dir == parent {
+				break
+			}
+			dir = parent
+		}
+		if m.Has(dir) {
+			if _, err := m.UpdateDirSize(dir); err == nil {
+				m.UpdateDirParents(dir)
+			}
+		}
 	}
-
-	if node, ok := m.Get(m.root); ok {
-		node.fileSum = size
-		node.directorySum = size
-	}
-
-	return nil
 }
 
 func (m *DirectoryMap) CalculateDirSize(dirname string) (int64, error) {
@@ -395,16 +468,17 @@ func (m *DirectoryMap) UpdateDirSize(dirname string) (int64, error) {
 		}
 	}
 
-	node.fileSum = fileSum
-	node.directorySum = directorySum
-	node.children = children
+	m.Set(dirname, &DirectoryNode{fileSum: fileSum, directorySum: directorySum, children: children})
 
 	return fileSum + directorySum, nil
 }
 
 func (m *DirectoryMap) UpdateDirParents(dirname string) error {
-	parentPath := filepath.Dir(dirname)
-	for parentPath != m.root && !strings.HasPrefix(m.root, parentPath) {
+	for dirname != m.root {
+		parentPath := filepath.Dir(dirname)
+		if parentPath == dirname {
+			return fmt.Errorf("directory [%s] is outside [%s]", dirname, m.root)
+		}
 		if node, ok := m.Get(parentPath); ok {
 			directorySum := int64(0)
 
@@ -416,10 +490,10 @@ func (m *DirectoryMap) UpdateDirParents(dirname string) error {
 				directorySum += child.fileSum + child.directorySum
 			}
 
-			node.directorySum = directorySum
+			m.Set(parentPath, &DirectoryNode{fileSum: node.fileSum, directorySum: directorySum, children: node.children})
 		}
 
-		parentPath = filepath.Dir(parentPath)
+		dirname = parentPath
 	}
 
 	return nil

@@ -11,7 +11,9 @@ import { RemoveEmptyDirectory } from "./RemoveEmptyDirectory"
 import { BatchRename } from "./BatchRename"
 import { OfflineDownloadEnhanced } from "./OfflineDownloadEnhanced"
 import { PackageDownloadModal } from "./Download"
-import { lazy } from "solid-js"
+import { createMemo, lazy, Show } from "solid-js"
+import { useRouter } from "~/hooks"
+import { getHistoryScope } from "~/store/history"
 import { ModalWrapper } from "./ModalWrapper"
 import { LocalSettings } from "./LocalSettings"
 import { BackTop } from "./BackTop"
@@ -22,20 +24,31 @@ import { GenerateDerivatives } from "./GenerateDerivatives"
 const Upload = lazy(() => import("../uploads/Upload"))
 
 export const Modal = () => {
+  const { pathname, searchParams } = useRouter()
+  // An open file operation belongs to the account and listing that opened it.
+  const actionScope = createMemo(() =>
+    JSON.stringify([getHistoryScope(), pathname(), searchParams.page]),
+  )
   return (
     <>
-      <Copy />
-      <Move />
-      <Rename />
-      <Delete />
-      <Decompress />
-      <NewFile />
-      <Mkdir />
+      <Show when={actionScope()} keyed>
+        {(_scope) => (
+          <>
+            <Copy />
+            <Move />
+            <Rename />
+            <Delete />
+            <Decompress />
+            <NewFile />
+            <Mkdir />
+            <Share />
+            <RecursiveMove />
+            <RemoveEmptyDirectory />
+            <BatchRename />
+          </>
+        )}
+      </Show>
       <GenerateDerivatives />
-      <Share />
-      <RecursiveMove />
-      <RemoveEmptyDirectory />
-      <BatchRename />
       <OfflineDownloadEnhanced />
       <PackageDownloadModal />
       <ModalWrapper name="upload" title="home.toolbar.upload">

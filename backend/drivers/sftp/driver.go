@@ -108,6 +108,13 @@ func (d *SFTP) Remove(ctx context.Context, obj model.Obj) error {
 	return d.remove(obj.GetPath())
 }
 
+func (d *SFTP) RemoveEmptyDir(ctx context.Context, obj model.Obj) error {
+	if err := d.clientReconnectOnConnectionError(); err != nil {
+		return err
+	}
+	return d.client.RemoveDirectory(obj.GetPath())
+}
+
 func (d *SFTP) Put(ctx context.Context, dstDir model.Obj, stream model.FileStreamer, up driver.UpdateProgress) error {
 	if err := d.clientReconnectOnConnectionError(); err != nil {
 		return err

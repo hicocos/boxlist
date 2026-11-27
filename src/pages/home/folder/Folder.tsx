@@ -44,7 +44,7 @@ import { createDerivativeMedia, type DerivativeMedia } from "~/utils/derivative-
 import { probeDerivative } from "~/utils/derivatives"
 import { ItemCheckbox, useFolderVisibility } from "./helper"
 import { GalleryEntry, ReaderEntry } from "../reader-entry"
-import { loadSortState, saveSortState } from "./List"
+import { loadSortState, saveSortState } from "~/utils/file-sort"
 import { uxText } from "~/utils/ux"
 
 const ListLayout = lazy(() => import("./List"))
@@ -69,9 +69,9 @@ const Folder = () => {
       const saved = loadSortState(pathname())
       untrack(() => {
         if (saved) {
-          setGridOrder(saved.orderBy as OrderBy)
+          setGridOrder(saved.orderBy)
           setGridReverse(saved.reverse)
-          if (length) sortObjs(saved.orderBy as OrderBy, saved.reverse)
+          if (length) sortObjs(saved.orderBy, saved.reverse)
         } else {
           setGridOrder(undefined)
           setGridReverse(false)

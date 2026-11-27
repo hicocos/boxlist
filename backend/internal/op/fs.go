@@ -2,9 +2,11 @@ package op
 
 import (
 	"context"
+	"crypto/rand"
 	stdpath "path"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/OpenListTeam/OpenList/v4/internal/conf"
@@ -197,7 +199,7 @@ func Get(ctx context.Context, storage driver.Driver, path string, excludeTempObj
 
 	if !dirCacheExists || refreshList {
 		var obj model.Obj
-		list(ctx, storage, dir, model.ListArgs{Refresh: refreshList}, func(objs []model.Obj) error {
+		_, err := list(ctx, storage, dir, model.ListArgs{Refresh: refreshList}, func(objs []model.Obj) error {
 			for _, f := range objs {
 				if f.GetName() == name {
 					if excludeTemp && model.ObjHasMask(f, model.Temp) {
@@ -209,6 +211,9 @@ func Get(ctx context.Context, storage driver.Driver, path string, excludeTempObj
 			}
 			return nil
 		})
+		if err != nil {
+			return nil, err
+		}
 		if obj != nil {
 			return obj, nil
 		}
@@ -586,6 +591,14 @@ func Copy(ctx context.Context, storage driver.Driver, srcPath, dstDirPath string
 }
 
 func Remove(ctx context.Context, storage driver.Driver, path string) error {
+	return remove(ctx, storage, path, false)
+}
+
+func RemoveEmptyDir(ctx context.Context, storage driver.Driver, path string) error {
+	return remove(ctx, storage, path, true)
+}
+
+func remove(ctx context.Context, storage driver.Driver, path string, emptyOnly bool) error {
 	if storage.Config().CheckStatus && storage.GetStorage().Status != WORK {
 		return errors.WithMessagef(errs.StorageNotInit, "storage status: %s", storage.GetStorage().Status)
 	}
@@ -607,17 +620,55 @@ func Remove(ctx context.Context, storage driver.Driver, path string) error {
 	}
 	dirPath := stdpath.Dir(path)
 
-	switch s := storage.(type) {
-	case driver.Remove:
-		err = s.Remove(ctx, model.UnwrapObjName(rawObj))
-		if err == nil {
-			notifyFileMutation(ctx, storage, path)
-			Cache.removeDirectoryObject(storage, dirPath, rawObj)
-		}
-	default:
+	s, ok := storage.(driver.Remove)
+	if !ok {
 		return errs.NotImplement
 	}
+	removeObject := s.Remove
+	if emptyOnly {
+		if !rawObj.IsDir() {
+			return errs.NotFolder
+		}
+		if strict, ok := storage.(driver.RemoveEmptyDir); ok {
+			removeObject = strict.RemoveEmptyDir
+		} else {
+			children, err := List(ctx, storage, path, model.ListArgs{Refresh: true, SkipHook: true})
+			if err != nil {
+				return err
+			}
+			if len(children) != 0 {
+				return errors.Errorf("directory [%s] is not empty", path)
+			}
+		}
+	}
+	err = removeObject(ctx, model.UnwrapObjName(rawObj))
+	if err == nil {
+		notifyFileMutation(ctx, storage, path)
+		Cache.removeDirectoryObject(storage, dirPath, rawObj)
+	}
 	return errors.WithStack(err)
+}
+
+// Drivers without native overwrite temporarily rename the destination. Only one
+// replacement may own that name while it uploads or restores the original.
+var overwriteLocks sync.Map
+
+func lockOverwrite(ctx context.Context, key string) (func(), error) {
+	done := make(chan struct{})
+	for {
+		active, busy := overwriteLocks.LoadOrStore(key, done)
+		if !busy {
+			return func() {
+				overwriteLocks.Delete(key)
+				close(done)
+			}, nil
+		}
+		select {
+		case <-active.(chan struct{}):
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
 }
 
 func Put(ctx context.Context, storage driver.Driver, dstDirPath string, file model.FileStreamer, up driver.UpdateProgress) error {
@@ -635,27 +686,21 @@ func Put(ctx context.Context, storage driver.Driver, dstDirPath string, file mod
 		dstDirPath, link = urlTreeSplitLineFormPath(stdpath.Join(dstDirPath, file.GetName()))
 		file = &stream.FileStream{Obj: &model.Object{Name: link}, Closers: utils.Closers{file}}
 	}
-	// if file exist and size = 0, delete it
 	dstDirPath = utils.FixAndCleanPath(dstDirPath)
 	dstPath := stdpath.Join(dstDirPath, file.GetName())
-	tempName := file.GetName() + ".openlist_to_delete"
-	tempPath := stdpath.Join(dstDirPath, tempName)
-	fi, err := GetUnwrap(ctx, storage, dstPath)
-	if err == nil {
-		if fi.GetSize() == 0 {
-			err = Remove(ctx, storage, dstPath)
-			if err != nil {
-				return errors.WithMessagef(err, "while uploading, failed remove existing file which size = 0")
-			}
-		} else if storage.Config().NoOverwriteUpload {
-			// try to rename old obj
-			err = Rename(ctx, storage, dstPath, tempName)
-			if err != nil {
-				return err
-			}
-		} else {
-			file.SetExist(fi)
+	if storage.Config().NoOverwriteUpload {
+		unlock, err := lockOverwrite(ctx, Key(storage, dstPath))
+		if err != nil {
+			return err
 		}
+		defer unlock()
+	}
+	fi, err := GetUnwrap(ctx, storage, dstPath)
+	if err != nil && !errs.IsObjectNotFound(err) {
+		return errors.WithMessagef(err, "failed to check upload destination [%s]", dstPath)
+	}
+	if fi != nil && fi.IsDir() {
+		return errors.WithMessagef(errs.NotFile, "upload destination [%s]", dstPath)
 	}
 	err = MakeDir(ctx, storage, dstDirPath)
 	if err != nil && !errs.IsObjectAlreadyExists(err) {
@@ -677,7 +722,19 @@ func Put(ctx context.Context, storage driver.Driver, dstDirPath string, file mod
 	// 如果小于0，则通过缓存获取完整大小，可能发生于流式上传
 	if file.GetSize() < 0 {
 		log.Warnf("file size < 0, try to get full size from cache")
-		file.CacheFullAndWriter(nil, nil)
+		if _, err := file.CacheFullAndWriter(nil, nil); err != nil {
+			return errors.WithMessage(err, "failed to cache upload stream")
+		}
+	}
+	var backupPath string
+	if fi != nil && storage.Config().NoOverwriteUpload {
+		backupName := "openlist-" + rand.Text() + ".openlist_to_delete"
+		if err := Rename(ctx, storage, dstPath, backupName); err != nil {
+			return err
+		}
+		backupPath = stdpath.Join(dstDirPath, backupName)
+	} else if fi != nil {
+		file.SetExist(fi)
 	}
 
 	var newObj model.Obj
@@ -687,7 +744,7 @@ func Put(ctx context.Context, storage driver.Driver, dstDirPath string, file mod
 	case driver.Put:
 		err = s.Put(ctx, parentDir, file, up)
 	default:
-		return errs.NotImplement
+		err = errs.NotImplement
 	}
 	if err == nil {
 		Cache.linkCache.DeleteKey(Key(storage, dstPath))
@@ -715,16 +772,14 @@ func Put(ctx context.Context, storage driver.Driver, dstDirPath string, file mod
 		notifyFileMutation(ctx, storage, dstPath)
 	}
 	log.Debugf("put file [%s] done", file.GetName())
-	if storage.Config().NoOverwriteUpload && fi != nil && fi.GetSize() > 0 {
+	if backupPath != "" {
+		cleanupCtx := context.WithoutCancel(ctx)
 		if err != nil {
-			// upload failed, recover old obj
-			err := Rename(ctx, storage, tempPath, file.GetName())
-			if err != nil {
-				log.Errorf("failed recover old obj: %+v", err)
+			if restoreErr := Rename(cleanupCtx, storage, backupPath, file.GetName()); restoreErr != nil {
+				return errors.Wrapf(err, "original retained at [%s], restore failed: %v", backupPath, restoreErr)
 			}
 		} else {
-			// upload success, remove old obj
-			err = Remove(ctx, storage, tempPath)
+			err = Remove(cleanupCtx, storage, backupPath)
 		}
 	}
 	return errors.WithStack(err)

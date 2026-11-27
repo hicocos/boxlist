@@ -1,5 +1,14 @@
 import { Upload, SetUpload } from "./types"
-import { r, pathDir } from "~/utils"
+import type { Resp } from "~/types"
+import { encodePath, pathBase, pathDir, r } from "~/utils"
+import { StreamUpload } from "./stream"
+
+interface DirectUploadInfo {
+  upload_url: string
+  method?: string
+  chunk_size?: number
+  headers?: Record<string, string>
+}
 
 // Create a speed calculator using closure
 function createSpeedCalculator(throttleMs = 500) {
@@ -27,14 +36,17 @@ export const HttpDirectUpload: Upload = async (
   overwrite: boolean,
   _rapid: boolean,
 ) => {
-  const path = pathDir(uploadPath)
+  // An empty file has no byte range to send to a chunked upload session.
+  if (file.size === 0) {
+    return StreamUpload(uploadPath, file, setUpload, false, overwrite, false)
+  }
 
   // Get direct upload info from backend
-  const resp = await r.post(
+  const resp = await r.post<unknown, Resp<DirectUploadInfo | null>>(
     "/fs/get_direct_upload_info",
     {
-      path,
-      file_name: file.name,
+      path: encodePath(pathDir(uploadPath), true),
+      file_name: pathBase(uploadPath),
       file_size: file.size,
       content_type: file.type || "application/octet-stream",
       tool: "HttpDirect",
@@ -46,9 +58,8 @@ export const HttpDirectUpload: Upload = async (
     },
   )
 
+  if (resp.code !== 200) throw new Error(resp.message)
   const uploadInfo = resp.data
-
-  // If upload_info is null, direct upload is not supported - fallback to Stream
   if (!uploadInfo) {
     throw new Error("Http Direct Upload not supported")
   }

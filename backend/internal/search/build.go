@@ -2,10 +2,11 @@ package search
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"path"
 	"path/filepath"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"time"
 
@@ -16,195 +17,233 @@ import (
 	"github.com/OpenListTeam/OpenList/v4/internal/op"
 	"github.com/OpenListTeam/OpenList/v4/internal/search/searcher"
 	"github.com/OpenListTeam/OpenList/v4/internal/setting"
-	"github.com/OpenListTeam/OpenList/v4/pkg/mq"
 	"github.com/OpenListTeam/OpenList/v4/pkg/utils"
 	mapset "github.com/deckarep/golang-set/v2"
 	log "github.com/sirupsen/logrus"
 )
 
-var (
-	Quit = atomic.Pointer[chan struct{}]{}
-)
+var activeBuild atomic.Pointer[context.CancelFunc]
 
 func Running() bool {
-	return Quit.Load() != nil
+	return activeBuild.Load() != nil
 }
 
-func BuildIndex(ctx context.Context, indexPaths, ignorePaths []string, maxDepth int, count bool) error {
-	var (
-		err      error
-		objCount uint64 = 0
-		fi       model.Obj
-	)
-	log.Infof("build index for: %+v", indexPaths)
-	log.Infof("ignore paths: %+v", ignorePaths)
-	quit := make(chan struct{}, 1)
-	if !Quit.CompareAndSwap(nil, &quit) {
-		// other goroutine is running
+func StopIndex() bool {
+	cancel := activeBuild.Load()
+	if cancel == nil {
+		return false
+	}
+	(*cancel)()
+	return true
+}
+
+// StartIndex reserves the job before any index entries can be removed.
+func StartIndex(paths []string, maxDepth int, rebuild bool) error {
+	engineMu.RLock()
+	defer engineMu.RUnlock()
+	if instance == nil {
+		return errs.SearchNotAvailable
+	}
+	if !rebuild && !instance.Config().AutoUpdate {
+		return fmt.Errorf("update is not supported for current index")
+	}
+	roots := make(map[string]bool, len(paths))
+	var indexPaths []string
+	for _, p := range paths {
+		p = strings.TrimSuffix(p, "\r")
+		if strings.TrimSpace(p) == "" {
+			continue
+		}
+		p = utils.FixAndCleanPath(p)
+		if !roots[p] {
+			roots[p] = true
+			indexPaths = append(indexPaths, p)
+		}
+	}
+	if len(indexPaths) == 0 {
+		return fmt.Errorf("at least one index path is required")
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	if !activeBuild.CompareAndSwap(nil, &cancel) {
+		cancel()
 		return errs.BuildIndexIsRunning
 	}
-	var (
-		indexMQ = mq.NewInMemoryMQ[ObjWithParent]()
-		running = atomic.Bool{} // current goroutine running
-		wg      = &sync.WaitGroup{}
-	)
-	running.Store(true)
-	wg.Add(1)
-	go func() {
-		ticker := time.NewTicker(time.Second)
-		defer func() {
-			Quit.Store(nil)
-			wg.Done()
-			// notify walk to exit when StopIndex api called
-			running.Store(false)
-			ticker.Stop()
-		}()
-		tickCount := 0
-		for {
-			select {
-			case <-ticker.C:
-				tickCount += 1
-				if indexMQ.Len() < 1000 && tickCount != 5 {
-					continue
-				} else if tickCount >= 5 {
-					tickCount = 0
-				}
-				log.Infof("index obj count: %d", objCount)
-				indexMQ.ConsumeAll(func(messages []mq.Message[ObjWithParent]) {
-					if len(messages) != 0 {
-						log.Debugf("current index: %s", messages[len(messages)-1].Content.Parent)
-					}
-					if err = BatchIndex(ctx, utils.MustSliceConvert(messages,
-						func(src mq.Message[ObjWithParent]) ObjWithParent {
-							return src.Content
-						})); err != nil {
-						log.Errorf("build index in batch error: %+v", err)
-					} else {
-						objCount = objCount + uint64(len(messages))
-					}
-					if count {
-						WriteProgress(&model.IndexProgress{
-							ObjCount:     objCount,
-							IsDone:       false,
-							LastDoneTime: nil,
-						})
-					}
-				})
 
-			case <-quit:
-				log.Debugf("build index for %+v received quit", indexPaths)
-				eMsg := ""
-				now := time.Now()
-				originErr := err
-				indexMQ.ConsumeAll(func(messages []mq.Message[ObjWithParent]) {
-					if err = BatchIndex(ctx, utils.MustSliceConvert(messages,
-						func(src mq.Message[ObjWithParent]) ObjWithParent {
-							return src.Content
-						})); err != nil {
-						log.Errorf("build index in batch error: %+v", err)
-					} else {
-						objCount = objCount + uint64(len(messages))
-					}
-					if originErr != nil {
-						log.Errorf("build index error: %+v", originErr)
-						eMsg = originErr.Error()
-					} else {
-						log.Infof("success build index, count: %d", objCount)
-					}
-					if count {
-						WriteProgress(&model.IndexProgress{
-							ObjCount:     objCount,
-							IsDone:       true,
-							LastDoneTime: &now,
-							Error:        eMsg,
-						})
-					}
-				})
-				log.Debugf("build index for %+v quit success", indexPaths)
-				return
-			}
+	progress := model.IndexProgress{}
+	if !rebuild {
+		if previous, err := Progress(); err == nil {
+			progress.ObjCount = previous.ObjCount
+			progress.LastDoneTime = previous.LastDoneTime
 		}
-	}()
-	defer func() {
-		if !running.Load() || Quit.Load() != &quit {
-			log.Debugf("build index for %+v stopped by StopIndex", indexPaths)
-			return
-		}
-		select {
-		// avoid goroutine leak
-		case quit <- struct{}{}:
-		default:
-		}
-		wg.Wait()
-	}()
-	admin, err := op.GetAdmin()
-	if err != nil {
+	}
+	if err := WriteProgress(&progress); err != nil {
+		cancel()
+		activeBuild.Store(nil)
 		return err
 	}
-	if count {
-		WriteProgress(&model.IndexProgress{
-			ObjCount: 0,
-			IsDone:   false,
-		})
-	}
-	for _, indexPath := range indexPaths {
-		walkFn := func(indexPath string, info model.Obj) error {
-			if !running.Load() {
-				return filepath.SkipDir
-			}
-			for _, avoidPath := range ignorePaths {
-				if strings.HasPrefix(indexPath, avoidPath) {
-					return filepath.SkipDir
-				}
-			}
-			if storage, _, err := op.GetStorageAndActualPath(indexPath); err == nil {
-				if storage.GetStorage().DisableIndex {
-					return filepath.SkipDir
-				}
-			}
-			// ignore root
-			if indexPath == "/" {
-				return nil
-			}
-			indexMQ.Publish(mq.Message[ObjWithParent]{
-				Content: ObjWithParent{
-					Obj:    info,
-					Parent: path.Dir(indexPath),
-				},
-			})
-			return nil
+	go func(engine searcher.Searcher) {
+		defer activeBuild.Store(nil)
+		defer cancel()
+		err := prepareIndex(ctx, engine, indexPaths, rebuild)
+		if err == nil {
+			err = buildIndex(ctx, engine, indexPaths, roots, maxDepth, rebuild, &progress)
 		}
-		fi, err = fs.Get(ctx, indexPath, &fs.GetArgs{})
+		if ctx.Err() == nil {
+			total, countErr := engine.Count(ctx)
+			if countErr == nil {
+				progress.ObjCount = total
+			} else if err == nil {
+				err = countErr
+			}
+		}
 		if err != nil {
+			progress.Error = err.Error()
+			log.Errorf("build index for %v: %v", indexPaths, err)
+		}
+		now := time.Now()
+		progress.LastDoneTime = &now
+		progress.IsDone = true
+		if err := WriteProgress(&progress); err != nil {
+			log.Errorf("save final index progress: %v", err)
+		}
+	}(instance)
+	return nil
+}
+
+func prepareIndex(ctx context.Context, engine searcher.Searcher, paths []string, rebuild bool) error {
+	// Bleve replaces its open index on Clear. Wait for current readers
+	// and automatic updates before changing the indexed tree.
+	engineMu.Lock()
+	defer engineMu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if rebuild {
+		return engine.Clear(ctx)
+	}
+	for _, p := range paths {
+		if err := ctx.Err(); err != nil {
 			return err
 		}
-		// TODO: run walkFS concurrently
-		err = fs.WalkFS(context.WithValue(ctx, conf.UserKey, admin), maxDepth, indexPath, fi, walkFn)
-		if err != nil {
+		if err := engine.Del(ctx, p); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func Del(ctx context.Context, prefix string) error {
-	return instance.Del(ctx, prefix)
+func buildIndex(ctx context.Context, engine searcher.Searcher, indexPaths []string, roots map[string]bool, maxDepth int, count bool, progress *model.IndexProgress) error {
+	admin, err := op.GetAdmin()
+	if err != nil {
+		return err
+	}
+	ctx = context.WithValue(ctx, conf.UserKey, admin)
+	ignorePaths := currentIgnorePaths()
+	batch := make([]model.SearchNode, 0, searchBatchSize)
+	var firstReadErr error
+	recordReadError := func(p string, err error) {
+		err = fmt.Errorf("read %s for indexing: %w", p, err)
+		if firstReadErr == nil {
+			firstReadErr = err
+		}
+		log.Warn(err)
+	}
+	lastProgress := time.Now()
+	flush := func() error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if len(batch) == 0 {
+			return nil
+		}
+		if err := engine.BatchIndex(ctx, batch); err != nil {
+			return err
+		}
+		if count {
+			progress.ObjCount += uint64(len(batch))
+			if time.Since(lastProgress) >= 5*time.Second {
+				if err := WriteProgress(progress); err != nil {
+					return err
+				}
+				lastProgress = time.Now()
+			}
+		}
+		clear(batch)
+		batch = batch[:0]
+		return nil
+	}
+	for _, root := range indexPaths {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		info, err := fs.Get(ctx, root, &fs.GetArgs{})
+		if err != nil {
+			recordReadError(root, err)
+			continue
+		}
+		err = fs.WalkFS(ctx, maxDepth, root, info, func(p string, obj model.Obj, readErr error) error {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			if readErr != nil {
+				recordReadError(p, readErr)
+				return nil
+			}
+			storage, _, _ := op.GetStorageAndActualPath(p)
+			if (p != root && roots[p]) || isIgnoredPath(p, ignorePaths) || (storage != nil && storage.GetStorage().DisableIndex) {
+				if obj.IsDir() {
+					return filepath.SkipDir
+				}
+				return nil
+			}
+			if p != "/" {
+				batch = append(batch, searchNode(path.Dir(p), obj))
+			}
+			if len(batch) == cap(batch) || (count && time.Since(lastProgress) >= 5*time.Second) {
+				return flush()
+			}
+			return nil
+		})
+		if err != nil {
+			return err
+		}
+	}
+	return errors.Join(flush(), firstReadErr)
 }
 
 func Clear(ctx context.Context) error {
-	return instance.Clear(ctx)
-}
-
-func Config(ctx context.Context) searcher.Config {
-	return instance.Config()
+	engineMu.Lock()
+	defer engineMu.Unlock()
+	if Running() {
+		return errs.BuildIndexIsRunning
+	}
+	if instance == nil {
+		return errs.SearchNotAvailable
+	}
+	if err := instance.Clear(ctx); err != nil {
+		return err
+	}
+	return WriteProgress(&model.IndexProgress{IsDone: true})
 }
 
 func Update(ctx context.Context, parent string, objs []model.Obj) {
-	if instance == nil || !instance.Config().AutoUpdate || !setting.GetBool(conf.AutoUpdateIndex) || Running() {
+	engineMu.RLock()
+	defer engineMu.RUnlock()
+	if instance == nil || Running() || !instance.Config().AutoUpdate || !setting.GetBool(conf.AutoUpdateIndex) {
 		return
 	}
-	if isIgnorePath(parent) {
+	ignorePaths := currentIgnorePaths()
+	if isIgnoredPath(parent, ignorePaths) {
 		return
+	}
+	if len(ignorePaths) != 0 {
+		included := make([]model.Obj, 0, len(objs))
+		for _, obj := range objs {
+			if !isIgnoredPath(path.Join(parent, obj.GetName()), ignorePaths) {
+				included = append(included, obj)
+			}
+		}
+		objs = included
 	}
 	// only update when index have built
 	progress, err := Progress()
@@ -255,19 +294,16 @@ func Update(ctx context.Context, parent string, objs []model.Obj) {
 		}
 	}
 	// collect files and folders to add in batch
-	var toAddObjs []ObjWithParent
+	var toAddObjs []model.SearchNode
 	for i := range objs {
 		if toAdd.Contains(objs[i].GetName()) {
 			log.Debugf("add index: %s", path.Join(parent, objs[i].GetName()))
-			toAddObjs = append(toAddObjs, ObjWithParent{
-				Parent: parent,
-				Obj:    objs[i],
-			})
+			toAddObjs = append(toAddObjs, searchNode(parent, objs[i]))
 		}
 	}
 	// batch index all files and folders at once
 	if len(toAddObjs) > 0 {
-		err = BatchIndex(ctx, toAddObjs)
+		err = instance.BatchIndex(ctx, toAddObjs)
 		if err != nil {
 			log.Errorf("update search index error while batch index new nodes: %+v", err)
 			return

@@ -1,6 +1,8 @@
 import { createEffect, createMemo, createSignal, onCleanup, onMount, Show } from "solid-js"
 import { EncodingSelect, MaybeLoading } from "~/components"
 import { useFetchText, useRouter, useT } from "~/hooks"
+import { objStore } from "~/store"
+import type { ArchiveObj } from "~/types"
 import { decodeText } from "~/utils"
 import { uxText } from "~/utils/ux"
 import { textPageOffsets } from "./text-pages"
@@ -22,15 +24,15 @@ const PagedText = () => {
       return 16
     }
   })())
-  const pageKey = () => `${TEXT_PAGE_KEY_PREFIX}${pathname()}`
-  const [page, setPage] = createSignal<number>((() => {
-    try {
-      const saved = Number(localStorage.getItem(`${TEXT_PAGE_KEY_PREFIX}${pathname()}`))
-      return Number.isInteger(saved) && saved >= 0 ? saved : 0
-    } catch {
-      return 0
-    }
-  })())
+  const pageKey = () => {
+    const file = objStore.obj as ArchiveObj
+    const path = pathname()
+    const location = file.archive
+      ? JSON.stringify([path, file.inner_path, file.name])
+      : path
+    return TEXT_PAGE_KEY_PREFIX + location
+  }
+  const [page, setPage] = createSignal(0)
   let root!: HTMLDivElement
   const raw = () => content()?.content
   const text = createMemo(() => {
@@ -111,7 +113,19 @@ const PagedText = () => {
               <span>{fontSize()}</span>
               <button type="button" aria-label={uxText("增大字号", "Increase font size", "增大字體")} disabled={fontSize() >= 24} onClick={() => adjustFontSize(1)}>A+</button>
             </div>
-            <Show when={sample()}><div class="text-page-encoding"><EncodingSelect inline encoding={encoding()} setEncoding={value => { setPage(0); setEncoding(value) }} referenceText={sample()} /></div></Show>
+            <Show when={sample()}>
+              <div class="text-page-encoding">
+                <EncodingSelect
+                  inline
+                  encoding={encoding()}
+                  referenceText={sample()}
+                  setEncoding={(value, source) => {
+                    setEncoding(value)
+                    if (source === "selected") navigate(0)
+                  }}
+                />
+              </div>
+            </Show>
           </div>
         </div>
         <pre class="text-page-content" style={{ "font-size": `${fontSize()}px` }}>{pageText()}</pre>

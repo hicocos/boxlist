@@ -21,6 +21,8 @@ type FilteredSearcher interface {
 type Searcher interface {
 	// Config of the searcher
 	Config() Config
+	// Count returns the number of indexed entries across all directories.
+	Count(ctx context.Context) (uint64, error)
 	// Search specific keywords in specific path
 	Search(ctx context.Context, req model.SearchReq) ([]model.SearchNode, int64, error)
 	// Index obj with parent

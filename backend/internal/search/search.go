@@ -3,6 +3,7 @@ package search
 import (
 	"context"
 	"fmt"
+	"sync"
 
 	"github.com/OpenListTeam/OpenList/v4/internal/conf"
 	"github.com/OpenListTeam/OpenList/v4/internal/errs"
@@ -12,48 +13,59 @@ import (
 	log "github.com/sirupsen/logrus"
 )
 
-var instance searcher.Searcher = nil
+var (
+	engineMu sync.RWMutex
+	instance searcher.Searcher
+)
 
 // Init or reset index
 func Init(mode string) error {
-	if instance != nil {
-		// unchanged, do nothing
-		if instance.Config().Name == mode {
-			return nil
-		}
-		err := instance.Release(context.Background())
-		if err != nil {
-			log.Errorf("release instance err: %+v", err)
-		}
-		instance = nil
-	}
-	if Running() {
-		return fmt.Errorf("index is running")
-	}
-	if mode == "none" {
-		log.Warnf("not enable search")
+	engineMu.Lock()
+	defer engineMu.Unlock()
+	if instance != nil && instance.Config().Name == mode {
 		return nil
 	}
-	s, ok := searcher.NewMap[mode]
-	if !ok {
-		return fmt.Errorf("not support index: %s", mode)
+	if Running() {
+		return errs.BuildIndexIsRunning
 	}
-	i, err := s()
-	if err != nil {
-		log.Errorf("init searcher error: %+v", err)
-	} else {
-		instance = i
+	var next searcher.Searcher
+	if mode != "none" {
+		create, ok := searcher.NewMap[mode]
+		if !ok {
+			return fmt.Errorf("unsupported search index: %s", mode)
+		}
+		var err error
+		next, err = create()
+		if err != nil {
+			return err
+		}
 	}
-	return err
+	if instance != nil {
+		if err := instance.Release(context.Background()); err != nil {
+			log.Errorf("release search index: %v", err)
+		}
+	}
+	instance = next
+	return nil
 }
 
 func Search(ctx context.Context, req model.SearchReq) ([]model.SearchNode, int64, error) {
+	engineMu.RLock()
+	defer engineMu.RUnlock()
+	if instance == nil {
+		return nil, 0, errs.SearchNotAvailable
+	}
 	return instance.Search(ctx, req)
 }
 
 const searchBatchSize = 1000
 
 func SearchFiltered(ctx context.Context, req model.SearchReq, filter searcher.Filter) ([]model.SearchNode, int64, error) {
+	engineMu.RLock()
+	defer engineMu.RUnlock()
+	if instance == nil {
+		return nil, 0, errs.SearchNotAvailable
+	}
 	if filteredSearcher, ok := instance.(searcher.FilteredSearcher); ok {
 		return filteredSearcher.SearchFiltered(ctx, req, filter)
 	}
@@ -69,6 +81,9 @@ func SearchFiltered(ctx context.Context, req model.SearchReq, filter searcher.Fi
 		processedTotal int64
 	)
 	for {
+		if err := ctx.Err(); err != nil {
+			return nil, 0, err
+		}
 		nodes, total, err := instance.Search(ctx, batchReq)
 		if err != nil {
 			return nil, 0, err
@@ -92,15 +107,21 @@ func SearchFiltered(ctx context.Context, req model.SearchReq, filter searcher.Fi
 }
 
 func Index(ctx context.Context, parent string, obj model.Obj) error {
+	engineMu.RLock()
+	defer engineMu.RUnlock()
 	if instance == nil {
 		return errs.SearchNotAvailable
 	}
-	return instance.Index(ctx, model.SearchNode{
+	return instance.Index(ctx, searchNode(parent, obj))
+}
+
+func searchNode(parent string, obj model.Obj) model.SearchNode {
+	return model.SearchNode{
 		Parent: parent,
 		Name:   obj.GetName(),
 		IsDir:  obj.IsDir(),
 		Size:   obj.GetSize(),
-	})
+	}
 }
 
 type ObjWithParent struct {
@@ -109,20 +130,17 @@ type ObjWithParent struct {
 }
 
 func BatchIndex(ctx context.Context, objs []ObjWithParent) error {
+	engineMu.RLock()
+	defer engineMu.RUnlock()
 	if instance == nil {
 		return errs.SearchNotAvailable
 	}
 	if len(objs) == 0 {
 		return nil
 	}
-	var searchNodes []model.SearchNode
+	searchNodes := make([]model.SearchNode, len(objs))
 	for i := range objs {
-		searchNodes = append(searchNodes, model.SearchNode{
-			Parent: objs[i].Parent,
-			Name:   objs[i].GetName(),
-			IsDir:  objs[i].IsDir(),
-			Size:   objs[i].GetSize(),
-		})
+		searchNodes[i] = searchNode(objs[i].Parent, objs[i].Obj)
 	}
 	return instance.BatchIndex(ctx, searchNodes)
 }

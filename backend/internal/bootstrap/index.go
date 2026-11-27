@@ -13,6 +13,8 @@ func InitIndex() {
 	}
 	if !progress.IsDone {
 		progress.IsDone = true
-		search.WriteProgress(progress)
+		if err := search.WriteProgress(progress); err != nil {
+			log.Errorf("save index progress: %v", err)
+		}
 	}
 }

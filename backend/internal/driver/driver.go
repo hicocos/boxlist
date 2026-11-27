@@ -76,6 +76,16 @@ type Remove interface {
 	Remove(ctx context.Context, obj model.Obj) error
 }
 
+// RemoveEmptyDir must leave a non-empty directory intact.
+type RemoveEmptyDir interface {
+	RemoveEmptyDir(ctx context.Context, obj model.Obj) error
+}
+
+// A directory link can be removed without removing any of its target's children.
+type DirectoryLinks interface {
+	IsDirectoryLink(obj model.Obj) (bool, error)
+}
+
 type Put interface {
 	// Put a file (provided as a FileStreamer) into the driver
 	// Besides the most basic upload functionality, the following features also need to be implemented:

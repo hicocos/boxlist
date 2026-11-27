@@ -79,6 +79,7 @@ export const ModalInput = (props: ModalInputProps) => {
   })
 
   const submit = () => {
+    if (props.loading) return
     if (props.validateFilename) {
       const validation = validateFilename(value())
       if (!validation.valid) {
@@ -131,7 +132,12 @@ export const ModalInput = (props: ModalInputProps) => {
                 }}
                 onFocus={handleFocus}
                 onKeyDown={(e) => {
-                  if (e.key === "Enter") {
+                  if (
+                    e.key === "Enter" &&
+                    !e.isComposing &&
+                    e.keyCode !== 229
+                  ) {
+                    e.preventDefault()
                     submit()
                   }
                 }}

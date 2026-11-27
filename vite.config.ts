@@ -32,12 +32,10 @@ function fixLegacyPolyfillDataSrc(): Plugin {
   }
 }
 
-export default defineConfig({
-  // Host scripts can reassign window.self. Bind free self references to the real
-  // global in both dependency prebundling and production (including workers).
-  define: {
-    self: "globalThis",
-  },
+export default defineConfig(({ command }) => ({
+  // Rewrite bundled references without Vite's dev client assigning to the
+  // read-only self property in Web Workers.
+  define: command === "build" ? { self: "globalThis" } : undefined,
   // Vite 8's dependency optimizer does not inherit top-level define entries.
   optimizeDeps: {
     rolldownOptions: {
@@ -129,4 +127,4 @@ export default defineConfig({
       },
     },
   },
-})
+}))

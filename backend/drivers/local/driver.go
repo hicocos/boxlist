@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"net/http"
 	"os"
@@ -68,13 +69,11 @@ func (d *Local) Init(ctx context.Context) error {
 		d.Addition.RootFolderPath = abs
 	}
 	if d.DirectorySize {
-		d.directoryMap.root = d.GetRootPath()
-		_, err := d.directoryMap.CalculateDirSize(d.GetRootPath())
-		if err != nil {
+		if err := d.directoryMap.reset(filepath.Clean(d.GetRootPath())); err != nil {
 			return err
 		}
 	} else {
-		d.directoryMap.Clear()
+		d.directoryMap.reset("")
 	}
 	if d.ThumbCacheFolder != "" && !utils.Exists(d.ThumbCacheFolder) {
 		err := os.MkdirAll(d.ThumbCacheFolder, os.FileMode(d.mkdirPerm))
@@ -284,6 +283,9 @@ func (d *Local) MakeDir(ctx context.Context, parentDir model.Obj, dirName string
 	if err != nil {
 		return err
 	}
+	if d.DirectorySize {
+		d.directoryMap.update(parentDir.GetPath())
+	}
 	return nil
 }
 
@@ -298,17 +300,8 @@ func (d *Local) Move(ctx context.Context, srcObj, dstDir model.Obj) error {
 		// 跨设备移动，变更为移动任务
 		return errs.NotImplement
 	}
-	if err == nil {
-		srcParent := filepath.Dir(srcPath)
-		dstParent := filepath.Dir(dstPath)
-		if d.directoryMap.Has(srcParent) {
-			d.directoryMap.UpdateDirSize(srcParent)
-			d.directoryMap.UpdateDirParents(srcParent)
-		}
-		if d.directoryMap.Has(dstParent) {
-			d.directoryMap.UpdateDirSize(dstParent)
-			d.directoryMap.UpdateDirParents(dstParent)
-		}
+	if err == nil && d.DirectorySize {
+		d.directoryMap.update(filepath.Dir(srcPath), filepath.Dir(dstPath))
 	}
 	return err
 }
@@ -321,11 +314,8 @@ func (d *Local) Rename(ctx context.Context, srcObj model.Obj, newName string) er
 		return err
 	}
 
-	if srcObj.IsDir() {
-		if d.directoryMap.Has(srcPath) {
-			d.directoryMap.DeleteDirNode(srcPath)
-			d.directoryMap.CalculateDirSize(dstPath)
-		}
+	if d.DirectorySize {
+		d.directoryMap.update(filepath.Dir(srcPath))
 	}
 
 	return nil
@@ -346,18 +336,33 @@ func (d *Local) Copy(_ context.Context, srcObj, dstDir model.Obj) error {
 		return err
 	}
 
-	if d.directoryMap.Has(filepath.Dir(dstPath)) {
-		d.directoryMap.UpdateDirSize(filepath.Dir(dstPath))
-		d.directoryMap.UpdateDirParents(filepath.Dir(dstPath))
+	if d.DirectorySize {
+		d.directoryMap.update(filepath.Dir(dstPath))
 	}
 
 	return nil
 }
 
 func (d *Local) Remove(ctx context.Context, obj model.Obj) error {
+	return d.remove(obj, false)
+}
+
+func (d *Local) RemoveEmptyDir(ctx context.Context, obj model.Obj) error {
+	return d.remove(obj, true)
+}
+
+func (d *Local) IsDirectoryLink(obj model.Obj) (bool, error) {
+	info, err := os.Lstat(obj.GetPath())
+	if err != nil {
+		return false, err
+	}
+	return !info.IsDir() && isSymlinkDir(info, filepath.Dir(obj.GetPath())), nil
+}
+
+func (d *Local) remove(obj model.Obj, emptyOnly bool) error {
 	var err error
 	if utils.SliceContains([]string{"", "delete permanently"}, d.RecycleBinPath) {
-		if obj.IsDir() {
+		if obj.IsDir() && !emptyOnly {
 			err = os.RemoveAll(obj.GetPath())
 		} else {
 			err = os.Remove(obj.GetPath())
@@ -382,7 +387,26 @@ func (d *Local) Remove(ctx context.Context, obj model.Obj) error {
 		if utils.Exists(dstPath) {
 			dstPath = filepath.Join(recycleBinPath, objName+"_"+time.Now().Format("20060102150405"))
 		}
-		err = os.Rename(objPath, dstPath)
+		if emptyOnly {
+			info, err := os.Lstat(objPath)
+			if err != nil {
+				return err
+			}
+			if info.IsDir() {
+				// Reserve an empty directory in the bin, then let rmdir check
+				// emptiness atomically, including files created during the move.
+				if err := os.Mkdir(dstPath, info.Mode().Perm()); err != nil {
+					return err
+				}
+				if err := os.Remove(objPath); err != nil {
+					return errors.Join(err, os.Remove(dstPath))
+				}
+			} else if err := os.Rename(objPath, dstPath); err != nil {
+				return err
+			}
+		} else {
+			err = os.Rename(objPath, dstPath)
+		}
 	}
 	if err != nil {
 		return err
@@ -390,45 +414,54 @@ func (d *Local) Remove(ctx context.Context, obj model.Obj) error {
 	if !obj.IsDir() {
 		d.removeThumbCache(obj.GetPath())
 	}
-	if obj.IsDir() {
-		if d.directoryMap.Has(obj.GetPath()) {
-			d.directoryMap.DeleteDirNode(obj.GetPath())
-			d.directoryMap.UpdateDirSize(filepath.Dir(obj.GetPath()))
-			d.directoryMap.UpdateDirParents(filepath.Dir(obj.GetPath()))
-		}
-	} else {
-		if d.directoryMap.Has(filepath.Dir(obj.GetPath())) {
-			d.directoryMap.UpdateDirSize(filepath.Dir(obj.GetPath()))
-			d.directoryMap.UpdateDirParents(filepath.Dir(obj.GetPath()))
-		}
+	if d.DirectorySize {
+		d.directoryMap.update(filepath.Dir(obj.GetPath()))
 	}
 
 	return nil
 }
 
 func (d *Local) Put(ctx context.Context, dstDir model.Obj, stream model.FileStreamer, up driver.UpdateProgress) error {
-	fullPath := filepath.Join(dstDir.GetPath(), stream.GetName())
-	out, err := os.Create(fullPath)
+	dir := dstDir.GetPath()
+	fullPath := filepath.Join(dir, stream.GetName())
+	stage, err := os.MkdirTemp(dir, uploadDirPrefix)
 	if err != nil {
 		return err
 	}
-	defer func() {
-		_ = out.Close()
-		if errors.Is(err, context.Canceled) {
-			_ = os.Remove(fullPath)
-		}
-	}()
-	err = utils.CopyWithCtx(ctx, out, stream, stream.GetSize(), up)
+	activeUploadDirs.Store(stage, struct{}{})
+	defer activeUploadDirs.Delete(stage)
+	defer os.Remove(stage)
+	stagedPath := filepath.Join(stage, "upload")
+	out, err := os.Create(stagedPath)
 	if err != nil {
+		return err
+	}
+	defer os.Remove(stagedPath)
+	size := stream.GetSize()
+	err = utils.CopyWithCtx(ctx, out, stream, size, up)
+	if err == nil && size >= 0 {
+		var written int64
+		written, err = out.Seek(0, io.SeekCurrent)
+		if err == nil && written != size {
+			err = fmt.Errorf("upload size mismatch: received %d bytes, expected %d", written, size)
+		}
+	}
+	if err = errors.Join(err, out.Close()); err != nil {
+		return err
+	}
+	if err = ctx.Err(); err != nil {
+		return err
+	}
+	if err = publishUpload(stagedPath, fullPath); err != nil {
 		return err
 	}
 	err = os.Chtimes(fullPath, stream.ModTime(), stream.ModTime())
 	if err != nil {
 		log.Errorf("[local] failed to change time of %s: %s", fullPath, err)
 	}
-	if d.directoryMap.Has(dstDir.GetPath()) {
-		d.directoryMap.UpdateDirSize(dstDir.GetPath())
-		d.directoryMap.UpdateDirParents(dstDir.GetPath())
+	d.removeThumbCache(fullPath)
+	if d.DirectorySize {
+		d.directoryMap.update(dstDir.GetPath())
 	}
 
 	return nil

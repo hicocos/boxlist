@@ -11,7 +11,13 @@ import {
 } from "@hope-ui/solid"
 import { createSignal, For, onCleanup, Show } from "solid-js"
 import { useFetch, usePath, useRouter, useT } from "~/hooks"
-import { objStore, selectableObjs, selectedObjs, State, userCan } from "~/store"
+import {
+  hasSelectableTargets,
+  objStore,
+  selectedObjs,
+  State,
+  userCan,
+} from "~/store"
 import { StoreObj } from "~/types"
 import { bus, fsRemove, handleRespWithNotifySuccess } from "~/utils"
 import { uxText } from "~/utils/ux"
@@ -33,10 +39,7 @@ export const Delete = () => {
   const valid = () =>
     permitted() &&
     pathname() === directory() &&
-    targets().length > 0 &&
-    targets().every(
-      (obj, i) => selectableObjs().includes(obj) && obj.name === names()[i],
-    )
+    hasSelectableTargets(targets(), names())
   const close = () => {
     if (!loading()) onClose()
   }

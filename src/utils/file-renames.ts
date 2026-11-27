@@ -121,7 +121,8 @@ export function validateFileRenames(
     )
       errors.push("invalid")
     if ((counts.get(key(item.new_name)) ?? 0) > 1) errors.push("duplicate")
-    if (!existingNames.includes(item.src_name)) errors.push("missing")
+    if (!existing.get(key(item.src_name))?.has(item.src_name))
+      errors.push("missing")
     // Also block cycles/chains into another source: backend processing may be sequential.
     if (
       !unchanged &&

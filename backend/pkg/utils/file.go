@@ -113,7 +113,7 @@ func CreateNestedFile(path string) (*os.File, error) {
 }
 
 // CreateTempFile create temp file from io.ReadCloser, and seek to 0
-func CreateTempFile(r io.Reader, size int64) (*os.File, error) {
+func CreateTempFile(r io.Reader, size int64) (_ *os.File, err error) {
 	if f, ok := r.(*os.File); ok {
 		return f, nil
 	}
@@ -121,18 +121,21 @@ func CreateTempFile(r io.Reader, size int64) (*os.File, error) {
 	if err != nil {
 		return nil, err
 	}
+	defer func() {
+		if err != nil {
+			f.Close()
+			os.Remove(f.Name())
+		}
+	}()
 	readBytes, err := CopyWithBuffer(f, r)
 	if err != nil {
-		_ = os.Remove(f.Name())
 		return nil, errs.NewErr(err, "CreateTempFile failed")
 	}
 	if size > 0 && readBytes != size {
-		_ = os.Remove(f.Name())
-		return nil, errs.NewErr(err, "CreateTempFile failed, incoming stream actual size= %d, expect = %d ", readBytes, size)
+		return nil, errs.NewErr(errs.StreamIncomplete, "incoming stream size %d, expected %d", readBytes, size)
 	}
 	_, err = f.Seek(0, io.SeekStart)
 	if err != nil {
-		_ = os.Remove(f.Name())
 		return nil, errs.NewErr(err, "CreateTempFile failed, can't seek to 0 ")
 	}
 	return f, nil

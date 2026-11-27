@@ -128,10 +128,8 @@ export const Nav = () => {
         <For each={paths()}>
           {(name, i) => {
             const isLast = createMemo(() => i() === paths().length - 1)
-            const path = paths()
-              .slice(0, i() + 1)
-              .join("/")
-            const href = () => getDirectoryReturnHref(path || "/")
+            const path = () => paths().slice(0, i() + 1).join("/") || "/"
+            const href = () => getDirectoryReturnHref(path())
             let text = () => name
             if (!isShare() && text() === "") {
               text = () => getSetting("home_icon") + t("manage.sidemenu.home")
@@ -156,7 +154,9 @@ export const Nav = () => {
                   as={isLast() ? undefined : Link}
                   href={joinBase(href())}
                   data-restore-history="true"
-                  onMouseEnter={() => setPathAs(path)}
+                  onMouseEnter={() => {
+                    if (!isLast()) setPathAs(path())
+                  }}
                 >
                   {text()}
                 </BreadcrumbLink>

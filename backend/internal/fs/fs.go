@@ -108,6 +108,14 @@ func Remove(ctx context.Context, path string) error {
 	return err
 }
 
+func RemoveEmptyDir(ctx context.Context, path string) error {
+	storage, actualPath, err := op.GetStorageAndActualPath(path)
+	if err != nil {
+		return err
+	}
+	return op.RemoveEmptyDir(ctx, storage, actualPath)
+}
+
 func PutDirectly(ctx context.Context, dstDirPath string, file model.FileStreamer, skipHook ...bool) error {
 	err := putDirectly(ctx, dstDirPath, file, skipHook...)
 	if err != nil {

@@ -1,9 +1,8 @@
 package meilisearch
 
 import (
+	"context"
 	"errors"
-	"fmt"
-	"time"
 
 	"github.com/OpenListTeam/OpenList/v4/internal/conf"
 	"github.com/OpenListTeam/OpenList/v4/internal/model"
@@ -46,12 +45,8 @@ func init() {
 				if err != nil {
 					return nil, err
 				}
-				forTask, err := m.Client.WaitForTask(task.TaskUID, time.Second)
-				if err != nil {
+				if err := m.waitForTask(context.Background(), task); err != nil {
 					return nil, err
-				}
-				if forTask.Status != meilisearch.TaskStatusSucceeded {
-					return nil, fmt.Errorf("index creation failed, task status is %s", forTask.Status)
 				}
 			} else {
 				return nil, err
@@ -62,8 +57,11 @@ func init() {
 			return nil, err
 		}
 		if attributes == nil || !utils.SliceAllContains(*attributes, m.FilterableAttributes...) {
-			_, err = m.Client.Index(m.IndexUid).UpdateFilterableAttributes(&m.FilterableAttributes)
+			task, err := m.Client.Index(m.IndexUid).UpdateFilterableAttributes(&m.FilterableAttributes)
 			if err != nil {
+				return nil, err
+			}
+			if err := m.waitForTask(context.Background(), task); err != nil {
 				return nil, err
 			}
 		}
@@ -73,8 +71,11 @@ func init() {
 			return nil, err
 		}
 		if attributes == nil || !utils.SliceAllContains(*attributes, m.SearchableAttributes...) {
-			_, err = m.Client.Index(m.IndexUid).UpdateSearchableAttributes(&m.SearchableAttributes)
+			task, err := m.Client.Index(m.IndexUid).UpdateSearchableAttributes(&m.SearchableAttributes)
 			if err != nil {
+				return nil, err
+			}
+			if err := m.waitForTask(context.Background(), task); err != nil {
 				return nil, err
 			}
 		}
@@ -84,10 +85,13 @@ func init() {
 			return nil, err
 		}
 		if pagination.MaxTotalHits != int64(model.MaxInt) {
-			_, err := m.Client.Index(m.IndexUid).UpdatePagination(&meilisearch.Pagination{
+			task, err := m.Client.Index(m.IndexUid).UpdatePagination(&meilisearch.Pagination{
 				MaxTotalHits: int64(model.MaxInt),
 			})
 			if err != nil {
+				return nil, err
+			}
+			if err := m.waitForTask(context.Background(), task); err != nil {
 				return nil, err
 			}
 		}

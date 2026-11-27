@@ -30,13 +30,14 @@ type FileStream struct {
 	Exist             model.Obj //the file existed in the destination, we can reuse some info since we wil overwrite it
 	utils.Closers
 	size      int64
+	sizeKnown bool
 	oriReader io.Reader // the original reader, used for caching
 	hc        *hcache.HybridCache
 	peek      buffer.SizedReadAtSeeker
 }
 
 func (f *FileStream) GetSize() int64 {
-	if f.size > 0 {
+	if f.sizeKnown {
 		return f.size
 	}
 	return f.Obj.GetSize()
@@ -65,6 +66,13 @@ func (f *FileStream) SetExist(obj model.Obj) {
 // It's not thread-safe!
 func (f *FileStream) CacheFullAndWriter(up *model.UpdateProgress, writer io.Writer) (model.File, error) {
 	if cache := f.GetFile(); cache != nil {
+		if f.GetSize() < 0 {
+			size, err := cache.Seek(0, io.SeekEnd)
+			if err != nil {
+				return nil, err
+			}
+			f.size, f.sizeKnown = size, true
+		}
 		_, err := cache.Seek(0, io.SeekStart)
 		if err != nil {
 			return nil, err
@@ -117,7 +125,7 @@ func (f *FileStream) CacheFullAndWriter(up *model.UpdateProgress, writer io.Writ
 		n, err := io.ReadFull(reader, buf)
 		br := bytes.NewReader(buf[:n])
 		if err == io.ErrUnexpectedEOF || err == io.EOF {
-			f.size = br.Size()
+			f.size, f.sizeKnown = br.Size(), true
 			f.Reader = br
 			return br, nil
 		} else if err != nil {
@@ -134,7 +142,7 @@ func (f *FileStream) CacheFullAndWriter(up *model.UpdateProgress, writer io.Writ
 		if err != nil {
 			return nil, err
 		}
-		f.size = stat.Size()
+		f.size, f.sizeKnown = stat.Size(), true
 		f.Reader = tmpF
 		return tmpF, nil
 	}
@@ -263,7 +271,7 @@ func NewSeekableStream(fs *FileStream, link *model.Link) (*SeekableStream, error
 			fs.Reader = rc
 			fs.Add(rc)
 		}
-		fs.size = size
+		fs.size, fs.sizeKnown = size, true
 		fs.Add(link)
 		return &SeekableStream{FileStream: fs, rangeReader: rr}, nil
 	}

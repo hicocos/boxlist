@@ -479,7 +479,7 @@ func FsRemoveEmptyDirectory(c *gin.Context) {
 
 		if len(subFiles) == 0 {
 			// remove empty directory
-			err = fs.Remove(c.Request.Context(), removingFilePath)
+			err = fs.RemoveEmptyDir(c.Request.Context(), removingFilePath)
 			removedFiles[removingFilePath] = true
 			if err != nil {
 				common.ErrorResp(c, err, 500)

@@ -2,6 +2,7 @@ package search
 
 import (
 	"strings"
+	"sync/atomic"
 
 	"github.com/OpenListTeam/OpenList/v4/drivers/base"
 	"github.com/OpenListTeam/OpenList/v4/drivers/openlist"
@@ -21,21 +22,27 @@ func Progress() (*model.IndexProgress, error) {
 	return &progress, err
 }
 
-func WriteProgress(progress *model.IndexProgress) {
+func WriteProgress(progress *model.IndexProgress) error {
 	p, err := utils.Json.MarshalToString(progress)
 	if err != nil {
-		log.Errorf("marshal progress error: %+v", err)
+		return err
 	}
-	err = op.SaveSettingItem(&model.SettingItem{
+	return op.SaveSettingItem(&model.SettingItem{
 		Key:   conf.IndexProgress,
 		Value: p,
 		Type:  conf.TypeText,
 		Group: model.SINGLE,
 		Flag:  model.PRIVATE,
 	})
-	if err != nil {
-		log.Errorf("save progress error: %+v", err)
+}
+
+var ignoredRoots atomic.Pointer[[]string]
+
+func currentIgnorePaths() []string {
+	if roots := ignoredRoots.Load(); roots != nil {
+		return *roots
 	}
+	return nil
 }
 
 func updateIgnorePaths(customIgnorePaths string) {
@@ -66,15 +73,18 @@ func updateIgnorePaths(customIgnorePaths string) {
 			}
 		}
 	}
-	if customIgnorePaths != "" {
-		ignorePaths = append(ignorePaths, strings.Split(customIgnorePaths, "\n")...)
+	for line := range strings.SplitSeq(customIgnorePaths, "\n") {
+		line = strings.TrimSuffix(line, "\r")
+		if strings.TrimSpace(line) != "" {
+			ignorePaths = append(ignorePaths, utils.FixAndCleanPath(line))
+		}
 	}
-	conf.SlicesMap[conf.IgnorePaths] = ignorePaths
+	ignoredRoots.Store(&ignorePaths)
 }
 
-func isIgnorePath(path string) bool {
-	for _, ignorePath := range conf.SlicesMap[conf.IgnorePaths] {
-		if strings.HasPrefix(path, ignorePath) {
+func isIgnoredPath(path string, ignorePaths []string) bool {
+	for _, ignorePath := range ignorePaths {
+		if utils.IsSubPath(ignorePath, path) {
 			return true
 		}
 	}

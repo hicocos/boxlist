@@ -4,15 +4,15 @@ import (
 	"context"
 	"os"
 
-	query2 "github.com/blevesearch/bleve/v2/search/query"
-
 	"github.com/OpenListTeam/OpenList/v4/internal/conf"
 	"github.com/OpenListTeam/OpenList/v4/internal/errs"
 	"github.com/OpenListTeam/OpenList/v4/internal/model"
 	"github.com/OpenListTeam/OpenList/v4/internal/search/searcher"
 	"github.com/OpenListTeam/OpenList/v4/pkg/utils"
 	"github.com/blevesearch/bleve/v2"
+	"github.com/blevesearch/bleve/v2/analysis/analyzer/standard"
 	search2 "github.com/blevesearch/bleve/v2/search"
+	query2 "github.com/blevesearch/bleve/v2/search/query"
 	"github.com/google/uuid"
 	log "github.com/sirupsen/logrus"
 )
@@ -25,14 +25,21 @@ func (b *Bleve) Config() searcher.Config {
 	return config
 }
 
+func (b *Bleve) Count(ctx context.Context) (uint64, error) {
+	return b.BIndex.DocCount()
+}
+
 func (b *Bleve) Search(ctx context.Context, req model.SearchReq) ([]model.SearchNode, int64, error) {
+	if req.Parent != "" && req.Parent != "/" {
+		return b.SearchFiltered(ctx, req, nil)
+	}
 	reqQuery := buildQuery(req)
 	search := bleve.NewSearchRequest(reqQuery)
 	search.SortBy([]string{"name", "_id"})
 	search.From = (req.Page - 1) * req.PerPage
 	search.Size = req.PerPage
 	search.Fields = []string{"*"}
-	searchResults, err := b.BIndex.Search(search)
+	searchResults, err := b.BIndex.SearchInContext(ctx, search)
 	if err != nil {
 		log.Errorf("search error: %+v", err)
 		return nil, 0, err
@@ -62,7 +69,7 @@ func (b *Bleve) SearchFiltered(ctx context.Context, req model.SearchReq, filter 
 		if searchAfter != nil {
 			search.SetSearchAfter(searchAfter)
 		}
-		searchResults, err := b.BIndex.Search(search)
+		searchResults, err := b.BIndex.SearchInContext(ctx, search)
 		if err != nil {
 			log.Errorf("search error: %+v", err)
 			return nil, 0, err
@@ -88,12 +95,19 @@ func (b *Bleve) SearchFiltered(ctx context.Context, req model.SearchReq, filter 
 
 func buildQuery(req model.SearchReq) query2.Query {
 	var queries []query2.Query
-	query := bleve.NewMatchQuery(req.Keywords)
-	query.SetField("name")
-	queries = append(queries, query)
+	// Existing indexes contain analyzed filename terms. Keep exact-name
+	// matches for entries created with the keyword field mapping as well.
+	words := bleve.NewMatchQuery(req.Keywords)
+	words.SetField("name")
+	words.Analyzer = standard.Name
+	words.SetOperator(query2.MatchQueryOperatorAnd)
+	exact := bleve.NewTermQuery(req.Keywords)
+	exact.SetField("name")
+	queries = append(queries, bleve.NewDisjunctionQuery(words, exact))
 	if req.Scope != 0 {
 		isDir := req.Scope == 1
 		isDirQuery := bleve.NewBoolFieldQuery(isDir)
+		isDirQuery.SetField("is_dir")
 		queries = append(queries, isDirQuery)
 	}
 	return bleve.NewConjunctionQuery(queries...)
@@ -115,7 +129,9 @@ func (b *Bleve) Index(ctx context.Context, node model.SearchNode) error {
 func (b *Bleve) BatchIndex(ctx context.Context, nodes []model.SearchNode) error {
 	batch := b.BIndex.NewBatch()
 	for _, node := range nodes {
-		batch.Index(uuid.NewString(), node)
+		if err := batch.Index(uuid.NewString(), node); err != nil {
+			return err
+		}
 	}
 	return b.BIndex.Batch(batch)
 }

@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/OpenListTeam/OpenList/v4/internal/conf"
 	"github.com/OpenListTeam/OpenList/v4/internal/db"
 	"github.com/OpenListTeam/OpenList/v4/internal/model"
 	"github.com/OpenListTeam/OpenList/v4/pkg/singleflight"
@@ -181,6 +182,13 @@ func SaveSettingItem(item *model.SettingItem) (err error) {
 	// update
 	if err = db.SaveSettingItem(item); err != nil {
 		return fmt.Errorf("failed save setting on %s: %+v", item.Key, err)
+	}
+	if item.Key == conf.IndexProgress {
+		// Progress reports change the settings views but not storage listings,
+		// file links, users or the configuration of running workers.
+		Cache.settingCache.Clear()
+		Cache.SetSetting(item.Key, item)
+		return nil
 	}
 	SettingCacheUpdate()
 	return nil

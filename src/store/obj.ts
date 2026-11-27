@@ -129,6 +129,15 @@ export const registerSelectionScope = (get: () => StoreObj[]) => {
 export const selectableObjs = () =>
   visibleSelection(objStore.objs, selectionScope()?.get() ?? [])
 
+export const hasSelectableTargets = (
+  targets: readonly StoreObj[],
+  names: readonly string[],
+) => {
+  if (!targets.length) return false
+  const visible = new Set(selectableObjs())
+  return targets.every((obj, i) => visible.has(obj) && obj.name === names[i])
+}
+
 const applySelection = (selected: ReadonlySet<StoreObj>) => {
   batch(() => {
     objStore.objs.forEach((obj, index) => {

@@ -186,6 +186,13 @@ func (d *FTP) Remove(ctx context.Context, obj model.Obj) error {
 	}
 }
 
+func (d *FTP) RemoveEmptyDir(ctx context.Context, obj model.Obj) error {
+	if err := d.login(); err != nil {
+		return err
+	}
+	return d.conn.RemoveDir(encode(obj.GetPath(), d.Encoding))
+}
+
 func (d *FTP) Put(ctx context.Context, dstDir model.Obj, s model.FileStreamer, up driver.UpdateProgress) error {
 	if err := d.login(); err != nil {
 		return err

@@ -17,7 +17,7 @@ const encodingLabels = [
   "iso-8859-6",
   "iso-8859-7",
   "iso-8859-8",
-  "iso-8859-8i",
+  "iso-8859-8-i",
   "iso-8859-10",
   "iso-8859-13",
   "iso-8859-14",
@@ -42,12 +42,17 @@ const encodingLabels = [
   "iso-2022-jp",
   "shift_jis",
   "euc-kr",
-  "iso-2022-kr",
   "utf-16be",
   "utf-16le",
   "x-user-defined",
-  "iso-2022-cn",
-]
+].filter((label) => {
+  try {
+    new TextDecoder(label)
+    return true
+  } catch {
+    return false
+  }
+})
 
 const encodingLabelSet = new Set(encodingLabels)
 
@@ -90,7 +95,7 @@ function detectByChardet(buffer: Uint8Array): string | undefined {
 
 export function EncodingSelect(props: {
   encoding: string
-  setEncoding: (encoding: string) => void
+  setEncoding: (encoding: string, source: "detected" | "selected") => void
   referenceText?: string | ArrayBuffer
   inline?: boolean
   class?: string
@@ -102,17 +107,9 @@ export function EncodingSelect(props: {
 
     const buffer = new Uint8Array(data)
 
-    // 1. Try BOM detection first (fast and accurate)
-    const bomEncoding = detectBOM(buffer)
-    if (bomEncoding) {
-      props.setEncoding(bomEncoding)
-      return
-    }
-
-    // 2. Fall back to chardet with confidence filtering
-    const detected = detectByChardet(buffer)
+    const detected = detectBOM(buffer) ?? detectByChardet(buffer)
     if (detected) {
-      props.setEncoding(detected)
+      props.setEncoding(detected, "detected")
     }
   })
 
@@ -140,7 +137,7 @@ export function EncodingSelect(props: {
           value: label,
         }))}
         value={props.encoding}
-        onChange={(v) => props.setEncoding(v)}
+        onChange={(v) => props.setEncoding(v, "selected")}
       />
     </Box>
   )
