@@ -284,7 +284,6 @@
   "conflict_policy": {
     "cancel_if_exists": "如果文件存在則取消",
     "overwrite_existing": "覆蓋現有文件",
-    "skip_existing": "跳過現有文件",
-    "merge": "僅複製新文件和文件夾"
+    "skip_existing": "跳過現有文件"
   }
 }

@@ -50,6 +50,9 @@ func list(ctx context.Context, path string, args *ListArgs) ([]model.Obj, error)
 	}
 	objs := om.Merge(_objs, virtualFiles...)
 	objs, err = filterReadableObjs(objs, user, path, meta)
+	if err == nil && args.WithFolderSizes && user != nil {
+		applyFolderSizes(storage, user, path, objs, virtualFiles)
+	}
 	return objs, err
 }
 

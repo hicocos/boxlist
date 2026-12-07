@@ -16,7 +16,9 @@ import (
 	"github.com/OpenListTeam/OpenList/v4/internal/conf"
 	"github.com/OpenListTeam/OpenList/v4/internal/db"
 	"github.com/OpenListTeam/OpenList/v4/internal/derivatives"
+	"github.com/OpenListTeam/OpenList/v4/internal/driver"
 	"github.com/OpenListTeam/OpenList/v4/internal/fs"
+	"github.com/OpenListTeam/OpenList/v4/internal/op"
 	"github.com/OpenListTeam/OpenList/v4/pkg/utils"
 	"github.com/OpenListTeam/OpenList/v4/server"
 	"github.com/OpenListTeam/OpenList/v4/server/middlewares"
@@ -365,6 +367,11 @@ func Shutdown(timeout time.Duration) {
 		}()
 	}
 	wg.Wait()
+	for _, storage := range op.GetAllStorages() {
+		if sizer, ok := storage.(driver.FolderSizer); ok {
+			sizer.StopFolderSizes()
+		}
+	}
 	utils.Log.Println("Server exit")
 	running = false
 }

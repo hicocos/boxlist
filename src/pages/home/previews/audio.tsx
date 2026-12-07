@@ -5,8 +5,8 @@ import { Box } from "@hope-ui/solid"
 import { onCleanup, onMount } from "solid-js"
 import { useLink, useRouter, useTitle } from "~/hooks"
 import { getMainColor, getSetting, getSettingBool, objStore, password } from "~/store"
-import { Obj, ObjType } from "~/types"
-import { baseName, fsGet, fsList, pathDir } from "~/utils"
+import { Obj, ObjType, type AudioMetadata, type PResp } from "~/types"
+import { baseName, fsGet, fsList, pathDir, pathJoin, r } from "~/utils"
 
 const Preview = () => {
   const { proxyLink, rawLink, previewPage } = useLink()
@@ -46,27 +46,55 @@ const Preview = () => {
     }
     const audio = {
       name: obj.name,
-      artist: "Unknown",
+      artist: "",
       // Use objStore.raw_url for current file (has correct auth tokens from backend)
       // Use rawLink for other files in playlist
       url:
         obj.name === objStore.obj.name ? objStore.raw_url : rawLink(obj, true),
       cover: cover,
       lrc: lrc,
+      cachedMetadata: obj.audio_metadata,
+      metadataPath:
+        obj.name === objStore.obj.name
+          ? pathname()
+          : pathJoin(pathDir(pathname()), obj.name),
     }
     if (objStore.provider === "NeteaseMusic") {
       const matched = obj.name.match(/((.+)\s-\s)?(.+)\.(mp3|flac)/)
-      audio.artist = matched?.[2] || "Unknown"
+      audio.artist = matched?.[2] || ""
       audio.name = matched?.[3] || obj.name
       const lrcURL = new URL(previewPage(obj).replace(/\.(mp3|flac)/, ".lrc"))
       audio.lrc = decodeURIComponent(lrcURL.pathname)
     }
     return audio
   }
+  type Track = ReturnType<typeof objToAudio>
+  const metadataByTrack = new WeakMap<Track, AudioMetadata>()
+  const trackDetails = (track: Track) => {
+    const tags = metadataByTrack.get(track) ?? track.cachedMetadata
+    return {
+      title: tags?.title || track.name,
+      artist: tags?.artist || track.artist,
+      album: tags?.album,
+    }
+  }
+  const updateMediaSession = (track: Track) => {
+    if (!("mediaSession" in navigator)) return
+    const { title, artist, album } = trackDetails(track)
+    navigator.mediaSession.metadata = new MediaMetadata({
+      title,
+      artist,
+      album,
+      artwork: [{ src: track.cover }],
+    })
+  }
   onMount(() => {
     let disposed = false
+    let active: Track | undefined
+    let request: AbortController | undefined
     onCleanup(() => {
       disposed = true
+      request?.abort()
     })
     ap = new APlayer({
       container: document.querySelector("#audio-player"),
@@ -93,6 +121,57 @@ const Preview = () => {
       ap.lrc.update = _update
     }
 
+    const setText = (element: HTMLElement | null, value: string) => {
+      if (!element) return
+      element.textContent = value
+      element.title = value
+    }
+    const renderListRow = (track: Track, row?: HTMLElement) => {
+      if (!row) return
+      const { title, artist } = trackDetails(track)
+      setText(row.querySelector(".aplayer-list-title"), title)
+      setText(row.querySelector(".aplayer-list-author"), artist)
+    }
+    const renderCachedList = (start = 0) => {
+      const rows = ap.container.querySelectorAll(".aplayer-list li")
+      for (let index = start; index < ap.list.audios.length; index++) {
+        const track: Track = ap.list.audios[index]
+        if (track.cachedMetadata) renderListRow(track, rows[index])
+      }
+    }
+    const renderTrack = (track: Track, index: number) => {
+      const { title, artist } = trackDetails(track)
+      setText(ap.template.title, title)
+      setText(ap.template.author, artist ? ` - ${artist}` : "")
+      renderListRow(track, ap.template.listOl.children[index])
+      updateMediaSession(track)
+    }
+    const loadTrack = () => {
+      if (disposed) return
+      const index = ap.list.index
+      const track: Track | undefined = ap.list.audios[index]
+      if (!track) return
+      if (track === active) return
+      active = track
+      request?.abort()
+      renderTrack(track, index)
+      if (track.cachedMetadata || metadataByTrack.has(track)) return
+      const controller = new AbortController()
+      request = controller
+      const response: PResp<AudioMetadata> = r.post(
+        "/fs/audio_metadata",
+        { path: track.metadataPath, password: password() },
+        { signal: controller.signal },
+      )
+      void response.then((result) => {
+        if (disposed || controller.signal.aborted || result.code !== 200 || !result.data) return
+        metadataByTrack.set(track, result.data)
+        if (active === track) renderTrack(track, index)
+      }).catch(() => {})
+    }
+    // APlayer emits listswitch before updating its current index and DOM.
+    ap.on("listswitch", () => queueMicrotask(loadTrack))
+
     if (objStore.provider === "NeteaseMusic") {
       ap.on("loadstart", () => {
         const i = ap.list.index
@@ -112,6 +191,8 @@ const Preview = () => {
     if (curIndex !== -1) {
       ap.list.switch(curIndex)
     }
+    renderCachedList()
+    loadTrack()
     if (getSettingBool("audio_autoplay")) {
       const playPromise = ap.audio?.play?.()
       if (playPromise && typeof playPromise.catch === "function") {
@@ -135,7 +216,9 @@ const Preview = () => {
             (o) => !o.is_dir && o.type === ObjType.AUDIO && o.name !== objStore.obj.name,
           )
           if (siblingAudios.length > 0) {
+            const firstSibling = ap.list.audios.length
             ap.list.add(siblingAudios.map((o) => objToAudio(o, pool)))
+            renderCachedList(firstSibling)
           }
         })
         .catch(() => {})
@@ -154,16 +237,8 @@ const Preview = () => {
       }
       ap.on("play", () => {
         const current = ap.list.audios[ap.list.index]
-        useTitle(current.name)
-        navigator.mediaSession.metadata = new MediaMetadata({
-          title: current.name,
-          artist: current.artist === "Unknown" ? undefined : current.artist,
-          artwork: [
-            {
-              src: current.cover,
-            },
-          ],
-        })
+        useTitle(trackDetails(current).title)
+        updateMediaSession(current)
       })
     }
   })

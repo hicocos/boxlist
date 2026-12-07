@@ -47,6 +47,13 @@ type Getter interface {
 	Get(ctx context.Context, path string) (model.Obj, error)
 }
 
+type FolderSizer interface {
+	FolderSizesEnabled() bool
+	CachedFolderSizes() func(string) (int64, bool)
+	RefreshFolderSizes() bool
+	StopFolderSizes()
+}
+
 //type Writer interface {
 //	Mkdir
 //	Move

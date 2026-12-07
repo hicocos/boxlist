@@ -26,6 +26,11 @@ type Addition struct {
 	UserAgent                string `json:"user_agent" required:"false" default:"" help:"Custom User-Agent for S3 requests."`
 }
 
+type additionWithFolderSizes struct {
+	Addition
+	ShowFolderSize bool `json:"show_folder_size" default:"false" help:"Display cached folder sizes. Recalculate them from the storage list."`
+}
+
 func init() {
 	op.RegisterDriver(func() driver.Driver {
 		return &S3{

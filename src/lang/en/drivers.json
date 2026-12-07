@@ -1124,6 +1124,10 @@
     "root_folder_id": "Root folder id"
   },
   "S3": {
+    "show_folder_size": "Show folder sizes",
+    "show_folder_size-tips": "Show the last calculated sizes. Use Recalculate folder sizes in the storage list to update them.",
+    "refresh_folder_sizes": "Recalculate folder sizes",
+    "refresh_folder_sizes_queued": "Folder size refresh requested.",
     "access_key_id": "Access key id",
     "add_filename_to_disposition": "Add filename to disposition",
     "add_filename_to_disposition-tips": "Add filename to Content-Disposition header.",

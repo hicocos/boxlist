@@ -110,7 +110,6 @@ export const fsCopy = (
   dst_dir: string,
   names: string[],
   overwrite: boolean,
-  skip_existing: boolean,
   merge: boolean,
 ): PEmptyResp => {
   return r.post("/fs/copy", {
@@ -118,7 +117,6 @@ export const fsCopy = (
     dst_dir,
     names,
     overwrite,
-    skip_existing,
     merge,
   })
 }

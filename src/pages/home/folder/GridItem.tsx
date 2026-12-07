@@ -1,4 +1,4 @@
-import { Center, VStack, Icon } from "@hope-ui/solid"
+import { Center, VStack, Icon, Text } from "@hope-ui/solid"
 import { Motion } from "solid-motionone"
 import { useContextMenu } from "solid-contextmenu"
 import { batch, Show } from "solid-js"
@@ -6,7 +6,7 @@ import { CenterLoading, LinkWithPush } from "~/components"
 import { usePath, useRouter } from "~/hooks"
 import { checkboxOpen, getMainColor, local, selectObj } from "~/store"
 import { ObjType, StoreObj } from "~/types"
-import { bus, hoverColor } from "~/utils"
+import { bus, getFileSize, hoverColor } from "~/utils"
 import { getIconByObj } from "~/utils/icon"
 import { ItemCheckbox, useSelectWithMouse, useFolderVisibility } from "./helper"
 import { useReducedMotion } from "~/hooks/useReducedMotion"
@@ -136,6 +136,11 @@ export const GridItem = (props: { obj: StoreObj; index: number }) => {
             />
           </Center>
           <FileName name={props.obj.name} />
+          <Show when={props.obj.directory_size_known}>
+            <Text fontSize="$xs" color="$neutral11">
+              {props.obj.size === 0 ? "0 B" : getFileSize(props.obj.size)}
+            </Text>
+          </Show>
         </VStack>
       </Motion.div>
     </Show>

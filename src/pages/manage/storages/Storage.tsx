@@ -105,6 +105,9 @@ function StorageOp(props: StorageProps) {
   const [deleteLoading, deleteStorage] = useFetch((): PEmptyResp =>
     r.post(`/admin/storage/delete?id=${props.storage.id}`),
   )
+  const [refreshSizesLoading, refreshSizes] = useFetch((): PEmptyResp =>
+    r.post(`/admin/storage/refresh_folder_sizes?id=${props.storage.id}`),
+  )
   const [enableOrDisableLoading, enableOrDisable] = useFetch((): PEmptyResp =>
     r.post(
       `/admin/storage/${props.storage.disabled ? "enable" : "disable"}?id=${
@@ -144,6 +147,24 @@ function StorageOp(props: StorageProps) {
           })
         }}
       />
+      <Show when={!props.storage.disabled && props.storage.folder_sizes_enabled}>
+        <Button
+          maxW="$full"
+          h="auto"
+          minH="$10"
+          py="$2"
+          css={{ whiteSpace: "normal", overflowWrap: "anywhere" }}
+          loading={refreshSizesLoading()}
+          onClick={async () => {
+            const resp = await refreshSizes()
+            handleResp(resp, () =>
+              notify.success(t("drivers.S3.refresh_folder_sizes_queued")),
+            )
+          }}
+        >
+          {t("drivers.S3.refresh_folder_sizes")}
+        </Button>
+      </Show>
     </>
   )
 }
@@ -175,6 +196,7 @@ export function StorageGridItem(props: StorageProps) {
   return (
     <VStack
       w="$full"
+      minW="0"
       spacing="$2"
       rounded="$lg"
       border="1px solid $neutral7"
@@ -221,7 +243,7 @@ export function StorageGridItem(props: StorageProps) {
       </HStack>
       <Text css={{ wordBreak: "break-all" }}>{props.storage.remark}</Text>
       <StorageOrder {...props} />
-      <HStack spacing="$2">
+      <HStack w="$full" gap="$2" wrap="wrap" justifyContent="center">
         <StorageOp {...props} />
       </HStack>
     </VStack>

@@ -1124,6 +1124,10 @@
     "root_folder_id": "根文件夹 ID"
   },
   "S3": {
+    "show_folder_size": "显示文件夹大小",
+    "show_folder_size-tips": "显示上一次统计结果。更新时请在存储列表点击「重新统计文件夹大小」。",
+    "refresh_folder_sizes": "重新统计文件夹大小",
+    "refresh_folder_sizes_queued": "已请求后台重新统计文件夹大小。",
     "access_key_id": "访问密钥 ID",
     "add_filename_to_disposition": "添加 Filename 到 Disposition",
     "add_filename_to_disposition-tips": "添加 Filename 到 Content-Disposition 头中。",

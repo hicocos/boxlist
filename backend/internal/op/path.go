@@ -7,6 +7,7 @@ import (
 	"github.com/OpenListTeam/OpenList/v4/internal/errs"
 
 	"github.com/OpenListTeam/OpenList/v4/internal/driver"
+	"github.com/OpenListTeam/OpenList/v4/internal/model"
 	"github.com/OpenListTeam/OpenList/v4/pkg/utils"
 	log "github.com/sirupsen/logrus"
 )
@@ -42,6 +43,15 @@ func GetStorageVirtualMountPath(rawPath string) (string, error) {
 		return "", errs.NewErr(errs.StorageNotFound, "rawPath: %s", rawPath)
 	}
 	return utils.FixAndCleanPath(utils.GetActualMountPath(storages[0].GetStorage().MountPath)), nil
+}
+
+// GetSingleStorage identifies the source without advancing load balancing.
+func GetSingleStorage(rawPath string) *model.Storage {
+	storages := getStoragesByPath(utils.FixAndCleanPath(rawPath))
+	if len(storages) == 1 {
+		return storages[0].GetStorage()
+	}
+	return nil
 }
 
 // urlTreeSplitLineFormPath 分割path中分割真实路径和UrlTree定义字符串

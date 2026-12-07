@@ -57,19 +57,26 @@ const Header = () => {
       p="$4"
       bgColor={useColorModeValue("$background", "$neutral2")()}
     >
-      <Flex alignItems="center" justifyContent="space-between" h="$full">
-        <HStack spacing="$2">
+      <Flex alignItems="center" justifyContent="space-between" gap="$2" h="$full">
+        <HStack spacing="$2" minW="0">
           <IconButton
             aria-label="menu"
             icon={<TiThMenu />}
             display={{ "@sm": "none" }}
             onClick={onOpen}
             size="sm"
+            flexShrink={0}
           />
           <Heading
             fontSize="$xl"
             color="$info11"
             cursor="pointer"
+            title={t("manage.title")}
+            css={{
+              overflow: "hidden",
+              textOverflow: "ellipsis",
+              whiteSpace: "nowrap",
+            }}
             onClick={() => {
               to("/@manage")
             }}
@@ -77,7 +84,7 @@ const Header = () => {
             {t("manage.title")}
           </Heading>
         </HStack>
-        <HStack spacing="$2">
+        <HStack spacing="$2" flexShrink={0}>
           <Tooltip label={t("manage.sidemenu.home")} withArrow>
             <Button
               as="a"

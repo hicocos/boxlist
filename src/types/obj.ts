@@ -11,15 +11,23 @@ export enum ObjType {
   IMAGE,
 }
 
+export type AudioMetadata = {
+  title?: string
+  artist?: string
+  album?: string
+}
+
 export interface Obj {
   name: string
   size: number
+  directory_size_known?: boolean
   is_dir: boolean
   created: string
   modified: string
   sign?: string
   thumb: string
   derivatives?: Derivatives
+  audio_metadata?: AudioMetadata
   type: ObjType
   mount_details?: MountDetails
 }

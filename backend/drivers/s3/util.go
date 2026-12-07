@@ -55,8 +55,8 @@ const (
 	ClientTypeDirectUpload
 )
 
-func (d *S3) getClient(clientType int) *s3.S3 {
-	client := s3.New(d.Session)
+func (d *S3) getClient(clientType int, configs ...*aws.Config) *s3.S3 {
+	client := s3.New(d.Session, configs...)
 	if d.UserAgent != "" {
 		client.Handlers.Build.PushBack(func(r *request.Request) {
 			r.HTTPRequest.Header.Set("User-Agent", d.UserAgent)
@@ -147,6 +147,7 @@ func (d *S3) listV1(dirPath string, args model.ListArgs) ([]model.Obj, error) {
 				Name:     name,
 				Size:     *object.Size,
 				Modified: *object.LastModified,
+				ETag:     aws.StringValue(object.ETag),
 			}
 			files = append(files, &file)
 		}
@@ -202,6 +203,7 @@ func (d *S3) listV2(dirPath string, args model.ListArgs) ([]model.Obj, error) {
 				Name:     name,
 				Size:     *object.Size,
 				Modified: *object.LastModified,
+				ETag:     aws.StringValue(object.ETag),
 			}
 			files = append(files, &file)
 		}

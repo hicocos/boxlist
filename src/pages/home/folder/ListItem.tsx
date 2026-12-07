@@ -160,7 +160,9 @@ export const ListItem = (props: { obj: StoreObj; index: number }) => {
                 w={cols[1].w}
                 textAlign={cols[1].textAlign as any}
               >
-                {getFileSize(props.obj.size)}
+                {props.obj.directory_size_known && props.obj.size === 0
+                  ? "0 B"
+                  : getFileSize(props.obj.size)}
               </Text>
             }
             when={showDiskUsage(props.obj.mount_details)}

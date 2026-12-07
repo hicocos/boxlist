@@ -7,6 +7,7 @@ import (
 	"net/url"
 	stdpath "path"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/OpenListTeam/OpenList/v4/internal/conf"
@@ -28,14 +29,15 @@ import (
 
 type S3 struct {
 	model.Storage
-	Addition
+	additionWithFolderSizes
 	Session            *session.Session
 	client             *s3.S3
 	linkClient         *s3.S3
 	directUploadClient *s3.S3
 
-	config driver.Config
-	cron   *cron.Cron
+	config      driver.Config
+	cron        *cron.Cron
+	folderSizes atomic.Pointer[folderSizeCache]
 }
 
 func (d *S3) Config() driver.Config {
@@ -43,7 +45,10 @@ func (d *S3) Config() driver.Config {
 }
 
 func (d *S3) GetAddition() driver.Additional {
-	return &d.Addition
+	if d.config.Name == "S3" {
+		return &d.additionWithFolderSizes
+	}
+	return &d.additionWithFolderSizes.Addition
 }
 
 func (d *S3) Init(ctx context.Context) error {
@@ -70,10 +75,14 @@ func (d *S3) Init(ctx context.Context) error {
 	d.client = d.getClient(ClientTypeNormal)
 	d.linkClient = d.getClient(ClientTypeLink)
 	d.directUploadClient = d.getClient(ClientTypeDirectUpload)
+	if d.config.Name == "S3" && d.ShowFolderSize {
+		d.folderSizes.Store(d.loadFolderSizeCache())
+	}
 	return nil
 }
 
 func (d *S3) Drop(ctx context.Context) error {
+	d.StopFolderSizes()
 	if d.cron != nil {
 		d.cron.Stop()
 	}
@@ -279,6 +288,7 @@ func (d *S3) Get(ctx context.Context, path string) (model.Obj, error) {
 			Size:     *headOutput.ContentLength,
 			Modified: *headOutput.LastModified,
 			Path:     path,
+			ETag:     aws.StringValue(headOutput.ETag),
 		}, nil
 	}
 	var awsErr awserr.Error

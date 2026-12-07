@@ -29,12 +29,12 @@ export const Copy = () => {
   const { pathname } = useRouter()
   const { refresh } = usePath()
   const [overwrite, setOverwrite] = createSignal(false)
-  const [skipExisting, setSkipExisting] = createSignal(false)
   const [merge, setMerge] = createSignal(false)
   const handler = (name: string) => {
     if (name === "copy") {
       onOpen()
       setOverwrite(false)
+      setMerge(false)
     }
   }
   bus.on("tool", handler)
@@ -56,7 +56,6 @@ export const Copy = () => {
             onChange={() => {
               const curOverwrite = !overwrite()
               if (curOverwrite) {
-                setSkipExisting(false)
                 setMerge(false)
               }
               setOverwrite(curOverwrite)
@@ -66,23 +65,13 @@ export const Copy = () => {
           </Checkbox>
           <Checkbox
             mr="auto"
-            checked={skipExisting()}
-            onChange={() => {
-              setSkipExisting(!skipExisting())
-            }}
-            disabled={overwrite() || merge()}
-          >
-            {t("home.conflict_policy.skip_existing")}
-          </Checkbox>
-          <Checkbox
-            mr="auto"
             checked={merge()}
             onChange={() => {
               setMerge(!merge())
             }}
-            disabled={overwrite() || skipExisting()}
+            disabled={overwrite()}
           >
-            {t("home.conflict_policy.merge")}
+            {t("home.conflict_policy.skip_existing")}
           </Checkbox>
         </VStack>
       }
@@ -92,7 +81,6 @@ export const Copy = () => {
           dst,
           selectedObjs().map((obj) => obj.name),
           overwrite(),
-          skipExisting(),
           merge(),
         )
         handleRespWithNotifySuccess(resp, () => {
@@ -116,6 +104,7 @@ export const Move = () => {
     if (name === "move") {
       onOpen()
       setOverwrite(false)
+      setSkipExisting(false)
     }
   }
   bus.on("tool", handler)

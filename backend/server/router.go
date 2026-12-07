@@ -150,6 +150,7 @@ func admin(g *gin.RouterGroup) {
 	storage.POST("/enable", handles.EnableStorage)
 	storage.POST("/disable", handles.DisableStorage)
 	storage.POST("/load_all", handles.LoadAllStorages)
+	storage.POST("/refresh_folder_sizes", handles.RefreshFolderSizes)
 
 	driver := g.Group("/driver")
 	driver.GET("/list", handles.ListDriverInfo)
@@ -202,6 +203,7 @@ func fsAndShare(g *gin.RouterGroup) {
 	g.POST("/derivatives/status", handles.DerivativeStatus)
 	g.Any("/list", handles.FsListSplit)
 	g.Any("/get", handles.FsGetSplit)
+	g.POST("/audio_metadata", handles.FsAudioMetadata)
 	a := g.Group("/archive")
 	a.Any("/meta", handles.FsArchiveMetaSplit)
 	a.Any("/list", handles.FsArchiveListSplit)

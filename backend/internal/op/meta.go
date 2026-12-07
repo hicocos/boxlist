@@ -80,6 +80,11 @@ func getMetaSnapshot() ([]model.Meta, error) {
 	return metaSnapshot, nil
 }
 
+// GetMetaSnapshot returns a read-only view of the current metadata rules.
+func GetMetaSnapshot() ([]model.Meta, error) {
+	return getMetaSnapshot()
+}
+
 func GetMetaByPath(path string) (*model.Meta, error) {
 	return getMetaByPath(utils.FixAndCleanPath(path))
 }

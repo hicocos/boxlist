@@ -32,6 +32,7 @@ export interface Storage {
   driver: string
   status: string
   addition: string
+  folder_sizes_enabled?: boolean
   remark: string
   modified: string
   order_by: OrderBy

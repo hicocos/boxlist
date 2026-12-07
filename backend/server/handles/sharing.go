@@ -34,6 +34,14 @@ func SharingGet(c *gin.Context, req *FsGetReq) {
 	if dealError(c, err) {
 		return
 	}
+	if req.audioMetadata {
+		realPath, err := op.GetSharingUnwrapPath(s, path)
+		if dealError(c, err) {
+			return
+		}
+		common.SuccessResp(c, audioMetadataFor(c, realPath, obj))
+		return
+	}
 	_ = countAccess(c.ClientIP(), s)
 	url := ""
 	if !obj.IsDir() {
@@ -83,23 +91,28 @@ func SharingList(c *gin.Context, req *ListReq) {
 	_ = countAccess(c.ClientIP(), s)
 	total, objs := pagination(objs, &req.PageReq)
 	views := sharingDerivativeViews(c, s, path, objs, req.Password, false)
+	content := utils.MustSliceConvert(objs, func(obj model.Obj) ObjResp {
+		thumb, _ := model.GetThumb(obj)
+		return ObjResp{
+			Name:        obj.GetName(),
+			Size:        obj.GetSize(),
+			IsDir:       obj.IsDir(),
+			Modified:    obj.ModTime(),
+			Created:     obj.CreateTime(),
+			HashInfoStr: obj.GetHash().String(),
+			HashInfo:    obj.GetHash().Export(),
+			Sign:        "",
+			Thumb:       thumb,
+			Derivatives: views[obj.GetName()],
+			Type:        utils.GetObjType(obj.GetName(), obj.IsDir()),
+		}
+	})
+	attachCachedAudioMetadata(c, content, objs, func(name string) string {
+		realPath, _ := op.GetSharingUnwrapPath(s, stdpath.Join(path, name))
+		return realPath
+	}, func(string) bool { return true })
 	common.SuccessResp(c, FsListResp{
-		Content: utils.MustSliceConvert(objs, func(obj model.Obj) ObjResp {
-			thumb, _ := model.GetThumb(obj)
-			return ObjResp{
-				Name:        obj.GetName(),
-				Size:        obj.GetSize(),
-				IsDir:       obj.IsDir(),
-				Modified:    obj.ModTime(),
-				Created:     obj.CreateTime(),
-				HashInfoStr: obj.GetHash().String(),
-				HashInfo:    obj.GetHash().Export(),
-				Sign:        "",
-				Thumb:       thumb,
-				Derivatives: views[obj.GetName()],
-				Type:        utils.GetObjType(obj.GetName(), obj.IsDir()),
-			}
-		}),
+		Content:  content,
 		Total:    int64(total),
 		Readme:   s.Readme,
 		Header:   s.Header,

@@ -56,18 +56,25 @@ func FsMkdir(c *gin.Context) {
 	common.SuccessResp(c)
 }
 
-type MoveCopyReq struct {
+type MoveReq struct {
 	SrcDir       string   `json:"src_dir"`
 	DstDir       string   `json:"dst_dir"`
 	Names        []string `json:"names"`
 	Overwrite    bool     `json:"overwrite"`
 	SkipExisting bool     `json:"skip_existing"`
-	Merge        bool     `json:"merge"`
+}
+
+type CopyReq struct {
+	SrcDir    string   `json:"src_dir"`
+	DstDir    string   `json:"dst_dir"`
+	Names     []string `json:"names"`
+	Overwrite bool     `json:"overwrite"`
+	Merge     bool     `json:"merge"`
 }
 
 // FsMove performs batch move (individual item permission checks skipped for performance).
 func FsMove(c *gin.Context) {
-	var req MoveCopyReq
+	var req MoveReq
 	if err := c.ShouldBind(&req); err != nil {
 		common.ErrorResp(c, err, 400)
 		return
@@ -135,8 +142,10 @@ func FsMove(c *gin.Context) {
 					common.ErrorStrResp(c, fmt.Sprintf("file [%s] exists", name), 403)
 					return
 				}
-				req.Names[i] = ""
-				continue
+				if !res.IsDir() {
+					req.Names[i] = ""
+					continue
+				}
 			}
 		}
 	}
@@ -148,7 +157,12 @@ func FsMove(c *gin.Context) {
 		if p == "" {
 			continue
 		}
-		t, err := fs.Move(c.Request.Context(), p, dstDir, len(req.Names) > i+1)
+		var t task.TaskExtensionInfo
+		if req.SkipExisting && !req.Overwrite {
+			t, err = fs.MoveMerge(c.Request.Context(), p, dstDir, len(req.Names) > i+1)
+		} else {
+			t, err = fs.Move(c.Request.Context(), p, dstDir, len(req.Names) > i+1)
+		}
 		if t != nil {
 			addedTasks = append(addedTasks, t)
 		}
@@ -173,7 +187,7 @@ func FsMove(c *gin.Context) {
 
 // FsCopy performs batch copy (individual item permission checks skipped for performance).
 func FsCopy(c *gin.Context) {
-	var req MoveCopyReq
+	var req CopyReq
 	if err := c.ShouldBind(&req); err != nil {
 		common.ErrorResp(c, err, 400)
 		return
@@ -238,10 +252,11 @@ func FsCopy(c *gin.Context) {
 				return
 			}
 			if res, _ := fs.Get(c.Request.Context(), stdpath.Join(dstDir, base), &fs.GetArgs{NoLog: true}); res != nil {
-				if !req.SkipExisting && !req.Merge {
+				if !req.Merge {
 					common.ErrorStrResp(c, fmt.Sprintf("file [%s] exists", name), 403)
 					return
-				} else if !req.Merge || !res.IsDir() {
+				}
+				if !res.IsDir() {
 					req.Names[i] = ""
 					continue
 				}
@@ -257,7 +272,7 @@ func FsCopy(c *gin.Context) {
 			continue
 		}
 		var t task.TaskExtensionInfo
-		if req.Merge {
+		if req.Merge && !req.Overwrite {
 			t, err = fs.Merge(c.Request.Context(), p, dstDir, len(req.Names) > i+1)
 		} else {
 			t, err = fs.Copy(c.Request.Context(), p, dstDir, len(req.Names) > i+1)

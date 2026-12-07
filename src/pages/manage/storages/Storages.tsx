@@ -172,7 +172,7 @@ const Storages = () => {
             w="$full"
             gap="$2_5"
             templateColumns={{
-              "@initial": "1fr",
+              "@initial": "minmax(0, 1fr)",
               "@lg": "repeat(auto-fill, minmax(324px, 1fr))",
             }}
           >

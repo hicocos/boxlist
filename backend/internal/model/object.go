@@ -12,6 +12,15 @@ type ObjWrapName struct {
 	Obj
 }
 
+type ObjFolderSize struct {
+	Obj
+	Size int64
+}
+
+func (o *ObjFolderSize) GetSize() int64 { return o.Size }
+
+func (o *ObjFolderSize) Unwrap() Obj { return o.Obj }
+
 func (o *ObjWrapName) Unwrap() Obj {
 	return o.Obj
 }
@@ -29,8 +38,11 @@ type Object struct {
 	Ctime    time.Time // file create time
 	IsFolder bool
 	HashInfo utils.HashInfo
+	ETag     string
 	Mask     ObjMask
 }
+
+func (o *Object) GetETag() string { return o.ETag }
 
 func (o *Object) GetName() string {
 	return o.Name

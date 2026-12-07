@@ -11,6 +11,32 @@
 .aplayer .aplayer-info .aplayer-music .aplayer-author {
   color: var(--hope-colors-neutral11);
 }
+#audio-player .aplayer-music,
+#audio-player .aplayer-list ol li {
+  display: flex;
+  align-items: baseline;
+}
+#audio-player .aplayer-title,
+#audio-player .aplayer-author,
+#audio-player .aplayer-list-title,
+#audio-player .aplayer-list-author {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+#audio-player .aplayer-title,
+#audio-player .aplayer-list-title {
+  flex: 1 1 auto;
+}
+#audio-player .aplayer-author,
+#audio-player .aplayer-list-author {
+  flex: 0 1 auto;
+  max-width: 45%;
+}
+#audio-player .aplayer-list-index {
+  flex: none;
+}
 .aplayer .aplayer-list ol li:hover {
   background: var(--hope-colors-neutral4);
 }

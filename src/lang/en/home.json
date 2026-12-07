@@ -284,7 +284,6 @@
   "conflict_policy": {
     "cancel_if_exists": "Cancel if file exists",
     "overwrite_existing": "Overwrite existing files",
-    "skip_existing": "Skip existing files",
-    "merge": "Only Copy new files and subdirectories"
+    "skip_existing": "Skip existing files"
   }
 }

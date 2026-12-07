@@ -20,7 +20,8 @@ import (
 
 type StorageResp struct {
 	model.Storage
-	MountDetails *model.StorageDetails `json:"mount_details,omitempty"`
+	MountDetails       *model.StorageDetails `json:"mount_details,omitempty"`
+	FolderSizesEnabled bool                  `json:"folder_sizes_enabled,omitempty"`
 }
 
 type detailWithIndex struct {
@@ -37,11 +38,14 @@ func makeStorageResp(ctx *gin.Context, storages []model.Storage) []*StorageResp 
 			Storage:      s,
 			MountDetails: nil,
 		}
-		if setting.GetBool(conf.HideStorageDetailsInManagePage) {
-			continue
-		}
 		d, err := op.GetStorageByMountPath(s.MountPath)
 		if err != nil {
+			continue
+		}
+		if sizer, ok := d.(driver.FolderSizer); ok {
+			ret[i].FolderSizesEnabled = sizer.FolderSizesEnabled()
+		}
+		if setting.GetBool(conf.HideStorageDetailsInManagePage) {
 			continue
 		}
 		_, ok := d.(driver.WithDetails)
@@ -175,6 +179,30 @@ func GetStorage(c *gin.Context) {
 		return
 	}
 	common.SuccessResp(c, storage)
+}
+
+func RefreshFolderSizes(c *gin.Context) {
+	id, err := strconv.ParseUint(c.Query("id"), 10, strconv.IntSize)
+	if err != nil || id == 0 {
+		common.ErrorStrResp(c, "invalid storage ID", 400)
+		return
+	}
+	storage, err := db.GetStorageById(uint(id))
+	if err != nil {
+		common.ErrorResp(c, err, 500, true)
+		return
+	}
+	d, err := op.GetStorageByMountPath(storage.MountPath)
+	if err != nil || storage.Disabled {
+		common.ErrorStrResp(c, "storage is offline", 400)
+		return
+	}
+	sizer, ok := d.(driver.FolderSizer)
+	if !ok || !sizer.RefreshFolderSizes() {
+		common.ErrorStrResp(c, "folder sizes are not enabled for this storage", 400)
+		return
+	}
+	common.SuccessResp(c)
 }
 
 func LoadAllStorages(c *gin.Context) {

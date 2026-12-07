@@ -22,6 +22,7 @@ type ListArgs struct {
 	Refresh            bool
 	NoLog              bool
 	WithStorageDetails bool
+	WithFolderSizes    bool
 }
 
 func List(ctx context.Context, path string, args *ListArgs) ([]model.Obj, error) {
@@ -72,6 +73,14 @@ func Move(ctx context.Context, srcPath, dstDirPath string, skipHook ...bool) (ta
 	req, err := transfer(ctx, move, srcPath, dstDirPath, skipHook...)
 	if err != nil {
 		log.Errorf("failed move %s to %s: %+v", srcPath, dstDirPath, err)
+	}
+	return req, err
+}
+
+func MoveMerge(ctx context.Context, srcPath, dstDirPath string, skipHook ...bool) (task.TaskExtensionInfo, error) {
+	req, err := transfer(ctx, moveMerge, srcPath, dstDirPath, skipHook...)
+	if err != nil {
+		log.Errorf("failed move merge %s to %s: %+v", srcPath, dstDirPath, err)
 	}
 	return req, err
 }

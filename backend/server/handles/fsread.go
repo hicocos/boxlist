@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/OpenListTeam/OpenList/v4/internal/audiotags"
 	"github.com/OpenListTeam/OpenList/v4/internal/conf"
 	"github.com/OpenListTeam/OpenList/v4/internal/errs"
 	"github.com/OpenListTeam/OpenList/v4/internal/fs"
@@ -33,18 +34,20 @@ type DirReq struct {
 }
 
 type ObjResp struct {
-	Name         string                     `json:"name"`
-	Size         int64                      `json:"size"`
-	IsDir        bool                       `json:"is_dir"`
-	Modified     time.Time                  `json:"modified"`
-	Created      time.Time                  `json:"created"`
-	Sign         string                     `json:"sign"`
-	Thumb        string                     `json:"thumb"`
-	Type         int                        `json:"type"`
-	HashInfoStr  string                     `json:"hashinfo"`
-	HashInfo     map[*utils.HashType]string `json:"hash_info"`
-	MountDetails *model.StorageDetails      `json:"mount_details,omitempty"`
-	Derivatives  map[string]DerivativeView  `json:"derivatives,omitempty"`
+	Name               string                     `json:"name"`
+	Size               int64                      `json:"size"`
+	DirectorySizeKnown bool                       `json:"directory_size_known,omitempty"`
+	IsDir              bool                       `json:"is_dir"`
+	Modified           time.Time                  `json:"modified"`
+	Created            time.Time                  `json:"created"`
+	Sign               string                     `json:"sign"`
+	Thumb              string                     `json:"thumb"`
+	Type               int                        `json:"type"`
+	HashInfoStr        string                     `json:"hashinfo"`
+	HashInfo           map[*utils.HashType]string `json:"hash_info"`
+	MountDetails       *model.StorageDetails      `json:"mount_details,omitempty"`
+	Derivatives        map[string]DerivativeView  `json:"derivatives,omitempty"`
+	AudioMetadata      *audiotags.Metadata        `json:"audio_metadata,omitempty"`
 }
 
 type FsListResp struct {
@@ -102,6 +105,7 @@ func FsList(c *gin.Context, req *ListReq, user *model.User) {
 	objs, err := fs.List(c.Request.Context(), reqPath, &fs.ListArgs{
 		Refresh:            req.Refresh,
 		WithStorageDetails: !user.IsGuest() && !setting.GetBool(conf.HideStorageDetails),
+		WithFolderSizes:    true,
 	})
 	if err != nil {
 		common.ErrorResp(c, err, 500)
@@ -115,8 +119,12 @@ func FsList(c *gin.Context, req *ListReq, user *model.User) {
 			directUploadTools = op.GetDirectUploadTools(storage)
 		}
 	}
+	content := overlayDerivativeViews(c, toObjsResp(objs, reqPath, isEncrypt(meta, reqPath)), objs, reqPath, req.Password, nil)
+	attachCachedAudioMetadata(c, content, objs, func(name string) string {
+		return stdpath.Join(reqPath, name)
+	}, audioListAccess(user, meta, req.Password))
 	common.SuccessResp(c, FsListResp{
-		Content:            overlayDerivativeViews(c, toObjsResp(objs, reqPath, isEncrypt(meta, reqPath)), objs, reqPath, req.Password, nil),
+		Content:            content,
 		Total:              int64(total),
 		Readme:             getReadme(meta, reqPath),
 		Header:             getHeader(meta, reqPath),
@@ -231,26 +239,29 @@ func toObjsResp(objs []model.Obj, parent string, encrypt bool) []ObjResp {
 	for _, obj := range objs {
 		thumb, _ := model.GetThumb(obj)
 		mountDetails, _ := model.GetStorageDetails(obj)
+		_, directorySizeKnown := obj.(*model.ObjFolderSize)
 		resp = append(resp, ObjResp{
-			Name:         obj.GetName(),
-			Size:         obj.GetSize(),
-			IsDir:        obj.IsDir(),
-			Modified:     obj.ModTime(),
-			Created:      obj.CreateTime(),
-			HashInfoStr:  obj.GetHash().String(),
-			HashInfo:     obj.GetHash().Export(),
-			Sign:         common.Sign(obj, parent, encrypt),
-			Thumb:        thumb,
-			Type:         utils.GetObjType(obj.GetName(), obj.IsDir()),
-			MountDetails: mountDetails,
+			Name:               obj.GetName(),
+			Size:               obj.GetSize(),
+			DirectorySizeKnown: directorySizeKnown,
+			IsDir:              obj.IsDir(),
+			Modified:           obj.ModTime(),
+			Created:            obj.CreateTime(),
+			HashInfoStr:        obj.GetHash().String(),
+			HashInfo:           obj.GetHash().Export(),
+			Sign:               common.Sign(obj, parent, encrypt),
+			Thumb:              thumb,
+			Type:               utils.GetObjType(obj.GetName(), obj.IsDir()),
+			MountDetails:       mountDetails,
 		})
 	}
 	return resp
 }
 
 type FsGetReq struct {
-	Path     string `json:"path" form:"path"`
-	Password string `json:"password" form:"password"`
+	Path          string `json:"path" form:"path"`
+	Password      string `json:"password" form:"password"`
+	audioMetadata bool
 }
 
 type FsGetResp struct {
@@ -263,11 +274,20 @@ type FsGetResp struct {
 }
 
 func FsGetSplit(c *gin.Context) {
+	fsGetSplit(c, false)
+}
+
+func FsAudioMetadata(c *gin.Context) {
+	fsGetSplit(c, true)
+}
+
+func fsGetSplit(c *gin.Context, audioMetadata bool) {
 	var req FsGetReq
 	if err := c.ShouldBind(&req); err != nil {
 		common.ErrorResp(c, err, 400)
 		return
 	}
+	req.audioMetadata = audioMetadata
 	if strings.HasPrefix(req.Path, "/@s") {
 		req.Path = strings.TrimPrefix(req.Path, "/@s")
 		SharingGet(c, &req)
@@ -298,10 +318,14 @@ func FsGet(c *gin.Context, req *FsGetReq, user *model.User) {
 		return
 	}
 	obj, err := fs.Get(c.Request.Context(), reqPath, &fs.GetArgs{
-		WithStorageDetails: !user.IsGuest() && !setting.GetBool(conf.HideStorageDetails),
+		WithStorageDetails: !req.audioMetadata && !user.IsGuest() && !setting.GetBool(conf.HideStorageDetails),
 	})
 	if err != nil {
 		common.ErrorResp(c, err, 500)
+		return
+	}
+	if req.audioMetadata {
+		common.SuccessResp(c, audioMetadataFor(c, reqPath, obj))
 		return
 	}
 	var rawURL string

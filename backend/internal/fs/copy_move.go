@@ -29,6 +29,8 @@ func (t taskType) String() string {
 		return "move"
 	case merge:
 		return "merge"
+	case moveMerge:
+		return "move_merge"
 	default:
 		return "unknown"
 	}
@@ -38,6 +40,7 @@ const (
 	copy taskType = iota
 	move
 	merge
+	moveMerge
 )
 
 type FileTransferTask struct {
@@ -125,7 +128,7 @@ func (t *FileTransferTask) startTransferGroup() {
 	t.started.Store(false)
 	t.settled.Store(false)
 	t.groupID = stdpath.Join(t.DstStorageMp, t.DstActualPath)
-	if t.TaskType == move {
+	if t.TaskType == move || t.TaskType == moveMerge {
 		t.moveSource = &task_group.MoveSource{
 			SrcMountPath: t.SrcStorageMp, SrcPath: t.SrcActualPath,
 			DstMountPath: t.DstStorageMp,
@@ -146,15 +149,16 @@ func transfer(ctx context.Context, taskType taskType, srcObjPath, dstDirPath str
 		return nil, errors.WithMessage(err, "failed get dst storage")
 	}
 
-	if taskType == move && srcObjActualPath == "/" {
+	if (taskType == move || taskType == moveMerge) && srcObjActualPath == "/" {
 		return nil, errors.New("move root folder is not allowed")
 	}
 	sameStorage := srcStorage.GetStorage() == dstStorage.GetStorage()
 	nativeCopy := taskType == copy
+	nativeMove := taskType == move
 	if sameStorage && utils.IsSubPath(srcObjActualPath, dstDirActualPath) {
 		return nil, errors.New("destination is inside the source")
 	}
-	if taskType == merge {
+	if taskType == merge || taskType == moveMerge {
 		dstPath := stdpath.Join(dstDirActualPath, stdpath.Base(srcObjActualPath))
 		if sameStorage && dstPath == srcObjActualPath {
 			return nil, errors.New("merge in place")
@@ -171,11 +175,13 @@ func transfer(ctx context.Context, taskType taskType, srcObjPath, dstDirPath str
 			if !target.IsDir() || !src.IsDir() {
 				return nil, nil
 			}
-		} else {
+		} else if taskType == merge {
 			nativeCopy = true
+		} else {
+			nativeMove = true
 		}
 	}
-	if sameStorage && (nativeCopy || taskType == move) {
+	if sameStorage && (nativeCopy || nativeMove) {
 		if utils.IsBool(skipHook...) {
 			ctx = context.WithValue(ctx, conf.SkipHookKey, struct{}{})
 		}
@@ -259,7 +265,7 @@ func (t *FileTransferTask) RunWithNextTaskCallback(f func(nextTask *FileTransfer
 		task_group.TransferCoordinator.AppendPayload(t.groupID, task_group.DstPathToHook(dstActualPath))
 
 		existingDirs := make(map[string]bool)
-		if t.TaskType == merge {
+		if t.TaskType == merge || t.TaskType == moveMerge {
 			dstObjs, err := op.List(t.Ctx(), t.DstStorage, dstActualPath, model.ListArgs{})
 			if err != nil {
 				return errors.WithMessagef(err, "failed list dst [%s] objs", dstActualPath)
@@ -272,13 +278,28 @@ func (t *FileTransferTask) RunWithNextTaskCallback(f func(nextTask *FileTransfer
 			}
 		}
 
+		sameStorage := t.SrcStorage.GetStorage() == t.DstStorage.GetStorage()
 		for _, obj := range objs {
 			if err := t.Ctx().Err(); err != nil {
 				return err
 			}
 
-			if dstIsDir, exists := existingDirs[obj.GetName()]; exists && !(dstIsDir && obj.IsDir()) {
+			childSrcPath := stdpath.Join(t.SrcActualPath, obj.GetName())
+			dstIsDir, exists := existingDirs[obj.GetName()]
+			if exists && !(dstIsDir && obj.IsDir()) {
+				if t.moveSource != nil {
+					t.moveSource.RecordSkipped(childSrcPath)
+				}
 				continue
+			}
+			if t.TaskType == moveMerge && sameStorage && !exists {
+				err := op.Move(context.WithValue(t.Ctx(), conf.SkipHookKey, struct{}{}), t.SrcStorage, childSrcPath, dstActualPath)
+				if err == nil {
+					continue
+				}
+				if !errors.Is(err, errs.NotImplement) && !errors.Is(err, errs.NotSupport) {
+					return err
+				}
 			}
 
 			err = f(&FileTransferTask{
@@ -290,7 +311,7 @@ func (t *FileTransferTask) RunWithNextTaskCallback(f func(nextTask *FileTransfer
 					},
 					SrcStorage:    t.SrcStorage,
 					DstStorage:    t.DstStorage,
-					SrcActualPath: stdpath.Join(t.SrcActualPath, obj.GetName()),
+					SrcActualPath: childSrcPath,
 					DstActualPath: dstActualPath,
 					SrcStorageMp:  t.SrcStorageMp,
 					DstStorageMp:  t.DstStorageMp,
