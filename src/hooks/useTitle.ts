@@ -4,35 +4,26 @@ import { pathBase } from "~/utils"
 import { useRouter } from "./useRouter"
 import { useT } from "./useT"
 
-let id = 0
-const effects: Record<string, boolean> = {}
+// A nested preview owns the tab title until it closes. Keep the parent
+// title up to date even when a preview temporarily covers it.
+const titles: { text: string }[] = []
 
 const useTitle = (title: string | (() => string)) => {
-  const cid = (id++).toString()
-  const valids: string[] = []
-  for (const key in effects) {
-    if (effects[key]) {
-      valids.push(key)
-      effects[key] = false
-    }
+  const entry = { text: document.title }
+  titles.push(entry)
+  const update = (text: string) => {
+    entry.text = text
+    if (titles.at(-1) === entry) document.title = text
   }
-  effects[cid] = true
-  const pre = document.title
   if (typeof title === "function") {
-    createEffect(() => {
-      if (effects[cid]) {
-        document.title = title()
-      }
-    })
+    createEffect(() => update(title()))
   } else {
-    document.title = title
+    update(title)
   }
   onCleanup(() => {
-    // document.title = pre;
-    delete effects[cid]
-    for (const key in valids) {
-      effects[key] = true
-    }
+    titles.splice(titles.indexOf(entry), 1)
+    const active = titles.at(-1)
+    if (active) document.title = active.text
   })
 }
 

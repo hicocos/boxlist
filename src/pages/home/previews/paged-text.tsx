@@ -43,11 +43,6 @@ const PagedText = () => {
   const total = () => offsets().length - 1
   const current = () => Math.max(0, Math.min(page(), Math.max(0, total() - 1)))
   const pageText = () => text().slice(offsets()[current()], offsets()[current() + 1])
-  // Detection needs only a bounded sample, not another scan of the whole novel.
-  const sample = createMemo(() => {
-    const value = raw()
-    return typeof value === "string" ? undefined : value?.slice(0, 64 * 1024)
-  })
   const adjustFontSize = (delta: number) => {
     const next = Math.max(13, Math.min(24, fontSize() + delta))
     setFontSize(next)
@@ -113,12 +108,12 @@ const PagedText = () => {
               <span>{fontSize()}</span>
               <button type="button" aria-label={uxText("增大字号", "Increase font size", "增大字體")} disabled={fontSize() >= 24} onClick={() => adjustFontSize(1)}>A+</button>
             </div>
-            <Show when={sample()}>
+            <Show when={raw() instanceof ArrayBuffer}>
               <div class="text-page-encoding">
                 <EncodingSelect
                   inline
                   encoding={encoding()}
-                  referenceText={sample()}
+                  referenceText={raw()}
                   setEncoding={(value, source) => {
                     setEncoding(value)
                     if (source === "selected") navigate(0)

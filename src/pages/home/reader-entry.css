@@ -52,6 +52,16 @@
     padding: 0 10px;
   }
 }
+@media (max-width: 24rem) {
+  .list .title .directory-entry-label {
+    display: none;
+  }
+  .list .title :is(.directory-reader-entry, .directory-gallery-entry) {
+    width: 44px;
+    height: 44px;
+    padding: 0;
+  }
+}
 @media (prefers-reduced-motion: reduce) {
   .directory-reader-entry,
   .directory-gallery-entry {

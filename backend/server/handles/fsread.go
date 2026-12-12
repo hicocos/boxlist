@@ -122,7 +122,7 @@ func FsList(c *gin.Context, req *ListReq, user *model.User) {
 	content := overlayDerivativeViews(c, toObjsResp(objs, reqPath, isEncrypt(meta, reqPath)), objs, reqPath, req.Password, nil)
 	attachCachedAudioMetadata(c, content, objs, func(name string) string {
 		return stdpath.Join(reqPath, name)
-	}, audioListAccess(user, meta, req.Password))
+	}, audioListAccess(user, req.Password))
 	common.SuccessResp(c, FsListResp{
 		Content:            content,
 		Total:              int64(total),
@@ -223,19 +223,20 @@ func isEncrypt(meta *model.Meta, path string) bool {
 func pagination(objs []model.Obj, req *model.PageReq) (int, []model.Obj) {
 	pageIndex, pageSize := req.Page, req.PerPage
 	total := len(objs)
-	start := (pageIndex - 1) * pageSize
-	if start > total {
+	// Validate uses MaxInt for "all". Bound the offset before multiplying.
+	if pageIndex-1 > total/pageSize {
 		return total, []model.Obj{}
 	}
-	end := start + pageSize
-	if end > total {
-		end = total
-	}
+	start := (pageIndex - 1) * pageSize
+	end := start + min(pageSize, total-start)
 	return total, objs[start:end]
 }
 
 func toObjsResp(objs []model.Obj, parent string, encrypt bool) []ObjResp {
-	var resp []ObjResp
+	if len(objs) == 0 {
+		return nil
+	}
+	resp := make([]ObjResp, 0, len(objs))
 	for _, obj := range objs {
 		thumb, _ := model.GetThumb(obj)
 		mountDetails, _ := model.GetStorageDetails(obj)

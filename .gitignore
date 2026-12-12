@@ -43,6 +43,11 @@ dist/
 # Local acceptance scripts, harnesses, screenshots and generated samples
 /tests/
 **/*_test.go
+!backend/internal/derivatives/index_test.go
+!backend/internal/fs/folder_size_test.go
+!backend/internal/op/cache_test.go
+!backend/internal/op/meta_test.go
+!backend/server/handles/fsread_test.go
 **/testdata/
 **/.r2-smoke/
 **/*_smoke.py

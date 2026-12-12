@@ -1338,3 +1338,58 @@
 .katex-display .frac-line {
   border-bottom-width: 0.04em;
 }
+
+.markdown-toc {
+  position: fixed;
+  z-index: var(--hope-zIndices-overlay, 1300);
+  top: calc(60px + env(safe-area-inset-top, 0px));
+  right: 0;
+  display: flex;
+  align-items: flex-start;
+  max-width: min(80vw, 24rem);
+  background: var(--hope-colors-background, white);
+  border: 1px solid var(--hope-colors-neutral6);
+  border-right: 0;
+  border-radius: 12px 0 0 12px;
+  box-shadow: 0 3px 12px #0002;
+  transform: translateX(calc(100% - 44px));
+}
+.markdown-toc:is(:hover, :focus-within) {
+  transform: none;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .markdown-toc {
+    transition: transform 0.2s ease-out;
+  }
+}
+.markdown-toc > svg {
+  flex-shrink: 0;
+  margin: 12px;
+}
+.markdown-toc ul {
+  max-height: 42px;
+  overflow: hidden;
+  overscroll-behavior: contain;
+  padding: 6px 12px 6px 0;
+  list-style: none;
+}
+.markdown-toc:is(:hover, :focus-within) ul {
+  max-height: 60vh;
+  overflow-y: auto;
+}
+.markdown-toc button {
+  display: block;
+  width: 100%;
+  padding: 8px;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--hope-colors-neutral12);
+  font: inherit;
+  cursor: pointer;
+  text-align: start;
+  overflow-wrap: anywhere;
+}
+.markdown-toc button:is(:hover, :focus-visible) {
+  background: var(--hope-colors-neutral3);
+  text-decoration: underline;
+}

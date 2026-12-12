@@ -16,7 +16,6 @@ import {
   type ReaderConnection,
 } from "./reader-loading-policy"
 import { ReaderReadyCache, readerCacheKey, readerCacheLimits, readerImageCost } from "./reader-ready-cache"
-import { uxText } from "~/utils/ux"
 import type { DerivativeMedia, ReaderQuality, MediaSource } from "~/utils/derivative-policy"
 import { useT } from "~/hooks"
 import "./reader-accessibility.css"
@@ -363,7 +362,7 @@ export default function ContinuousReader(props: ContinuousReaderProps) {
     image.setAttribute("role", "button")
     image.setAttribute(
       "aria-label",
-      `${slot.index + 1}. ${slot.item.name} — ${uxText("单张查看", "View single image")}`,
+      `${slot.index + 1}. ${slot.item.name} — ${t("reader.view_single")}`,
     )
     image.tabIndex = -1
     image.onload = () => {
@@ -671,13 +670,13 @@ export default function ContinuousReader(props: ContinuousReaderProps) {
   })
 
   const SegmentNavigation = () => (
-    <nav class="continuous-reader__navigation" aria-label="阅读分段">
+    <nav class="continuous-reader__navigation" aria-label={t("reader.sections")}>
       <button
         type="button"
         disabled={segmentStart() === 0}
         onClick={() => jump(segmentStart() - SEGMENT_SIZE, 0)}
       >
-        上一段
+        {t("reader.previous_section")}
       </button>
       <span class="continuous-reader__range" aria-live="polite">
         {props.items.length ? segmentStart() + 1 : 0}–{segmentEnd()} /{" "}
@@ -688,13 +687,13 @@ export default function ContinuousReader(props: ContinuousReaderProps) {
         disabled={segmentEnd() >= props.items.length}
         onClick={() => jump(segmentEnd(), 0)}
       >
-        下一段
+        {t("reader.next_section")}
       </button>
     </nav>
   )
 
   return (
-    <section class="continuous-reader" aria-label="纵向连读">
+    <section class="continuous-reader" aria-label={t("reader.continuous")}>
       <Show when={props.items.length > SEGMENT_SIZE}>
         <SegmentNavigation />
       </Show>
@@ -732,28 +731,28 @@ export default function ContinuousReader(props: ContinuousReaderProps) {
                         }
                       >
                         {state() === "error"
-                          ? item.media?.blocked() ? t("derivatives.access_denied") : "图片加载失败。"
+                          ? item.media?.blocked() ? t("derivatives.access_denied") : t("derivatives.image_failed")
                           : state() === "timeout"
-                            ? "图片加载超时，可单独重试。"
+                            ? t("reader.image_timeout")
                             : state() === "loading"
-                              ? "正在加载…"
+                              ? t("derivatives.loading")
                               : state() === "queued"
-                                ? "等待加载…"
-                                : "滑动到附近时加载"}
+                                ? t("reader.queued")
+                                : t("reader.nearby")}
                       </span>
                       <div class="continuous-reader__actions">
                         <Show
                           when={state() === "error" || state() === "timeout"}
                         >
                           <button type="button" onClick={() => retry(index)}>
-                            重试
+                            {t("reader.retry")}
                           </button>
                         </Show>
                         <button
                           type="button"
                           onClick={() => props.onOpen(index)}
                         >
-                          单张查看
+                          {t("reader.view_single")}
                         </button>
                       </div>
                     </div>
@@ -765,7 +764,7 @@ export default function ContinuousReader(props: ContinuousReaderProps) {
         </For>
       </div>
       <Show when={!props.items.length}>
-        <p class="continuous-reader__empty">此目录没有图片。</p>
+        <p class="continuous-reader__empty">{t("reader.empty")}</p>
       </Show>
       <Show when={props.items.length > SEGMENT_SIZE}>
         <SegmentNavigation />

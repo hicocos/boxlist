@@ -1,7 +1,9 @@
 package model
 
 import (
+	"cmp"
 	"io"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -9,9 +11,6 @@ import (
 	"github.com/OpenListTeam/OpenList/v4/pkg/http_range"
 	"github.com/OpenListTeam/OpenList/v4/pkg/utils"
 	"github.com/dlclark/regexp2"
-
-	mapset "github.com/deckarep/golang-set/v2"
-
 	"github.com/maruel/natural"
 )
 
@@ -88,34 +87,30 @@ type ObjWithProvider interface {
 }
 
 func SortFiles(objs []Obj, orderBy, orderDirection string) {
-	if orderBy == "" {
-		return
+	desc := orderDirection == "desc"
+	switch orderBy {
+	case "name":
+		slices.SortFunc(objs, func(a, b Obj) int {
+			if desc {
+				a, b = b, a
+			}
+			return natural.Compare(a.GetName(), b.GetName())
+		})
+	case "size":
+		slices.SortStableFunc(objs, func(a, b Obj) int {
+			if desc {
+				a, b = b, a
+			}
+			return cmp.Compare(a.GetSize(), b.GetSize())
+		})
+	case "modified":
+		slices.SortStableFunc(objs, func(a, b Obj) int {
+			if desc {
+				a, b = b, a
+			}
+			return a.ModTime().Compare(b.ModTime())
+		})
 	}
-	sort.Slice(objs, func(i, j int) bool {
-		switch orderBy {
-		case "name":
-			{
-				c := natural.Less(objs[i].GetName(), objs[j].GetName())
-				if orderDirection == "desc" {
-					return !c
-				}
-				return c
-			}
-		case "size":
-			{
-				if orderDirection == "desc" {
-					return objs[i].GetSize() >= objs[j].GetSize()
-				}
-				return objs[i].GetSize() <= objs[j].GetSize()
-			}
-		case "modified":
-			if orderDirection == "desc" {
-				return objs[i].ModTime().After(objs[j].ModTime())
-			}
-			return objs[i].ModTime().Before(objs[j].ModTime())
-		}
-		return false
-	})
 }
 
 func ExtractFolder(objs []Obj, extractFolder string) {
@@ -198,17 +193,18 @@ func GetProvider(obj Obj) (string, bool) {
 
 // Merge
 func NewObjMerge() *ObjMerge {
-	return &ObjMerge{
-		set: mapset.NewSet[string](),
-	}
+	return &ObjMerge{}
 }
 
 type ObjMerge struct {
 	regs []*regexp2.Regexp
-	set  mapset.Set[string]
+	set  map[string]struct{}
 }
 
 func (om *ObjMerge) Merge(objs []Obj, objs_ ...Obj) []Obj {
+	if om.set == nil {
+		om.set = make(map[string]struct{}, len(objs)+len(objs_))
+	}
 	newObjs := make([]Obj, 0, len(objs)+len(objs_))
 	newObjs = om.insertObjs(om.insertObjs(newObjs, objs...), objs_...)
 	return newObjs
@@ -224,12 +220,17 @@ func (om *ObjMerge) insertObjs(objs []Obj, objs_ ...Obj) []Obj {
 }
 
 func (om *ObjMerge) clickObj(obj Obj) bool {
+	name := obj.GetName()
 	for _, reg := range om.regs {
-		if isMatch, _ := reg.MatchString(obj.GetName()); isMatch {
+		if isMatch, _ := reg.MatchString(name); isMatch {
 			return false
 		}
 	}
-	return om.set.Add(obj.GetName())
+	if _, seen := om.set[name]; seen {
+		return false
+	}
+	om.set[name] = struct{}{}
+	return true
 }
 
 func (om *ObjMerge) InitHideReg(hides string) {
@@ -241,7 +242,7 @@ func (om *ObjMerge) InitHideReg(hides string) {
 }
 
 func (om *ObjMerge) Reset() {
-	om.set.Clear()
+	clear(om.set)
 }
 
 type ObjMask uint8

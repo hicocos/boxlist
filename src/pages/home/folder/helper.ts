@@ -3,6 +3,7 @@ import { createEffect, createMemo, onCleanup, untrack } from "solid-js"
 import { useContextMenu } from "solid-contextmenu"
 import SelectionArea from "@viselect/vanilla"
 import {
+  applyDragSelection,
   checkboxOpen,
   haveSelected,
   local,
@@ -152,14 +153,10 @@ export function useSelectWithMouse() {
           },
         }) => {
           selectedCache = null
-          for (const el of added) {
-            const obj = resolve(el)
-            if (obj) selectObj(obj, true, false, false)
-          }
-          for (const el of removed) {
-            const obj = resolve(el)
-            if (obj) selectObj(obj, false, false, false)
-          }
+          applyDragSelection(
+            added.map(resolve).filter((obj) => obj !== undefined),
+            removed.map(resolve).filter((obj) => obj !== undefined),
+          )
         },
       )
       onCleanup(() => {

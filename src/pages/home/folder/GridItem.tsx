@@ -1,5 +1,4 @@
 import { Center, VStack, Icon, Text } from "@hope-ui/solid"
-import { Motion } from "solid-motionone"
 import { useContextMenu } from "solid-contextmenu"
 import { batch, Show } from "solid-js"
 import { CenterLoading, LinkWithPush } from "~/components"
@@ -9,14 +8,12 @@ import { ObjType, StoreObj } from "~/types"
 import { bus, getFileSize, hoverColor } from "~/utils"
 import { getIconByObj } from "~/utils/icon"
 import { ItemCheckbox, useSelectWithMouse, useFolderVisibility } from "./helper"
-import { useReducedMotion } from "~/hooks/useReducedMotion"
 import { FileName } from "./FileName"
 import { uxText } from "~/utils/ux"
 import { DerivativeThumbnail } from "~/components/DerivativeThumbnail"
 
 export const GridItem = (props: { obj: StoreObj; index: number }) => {
   const isVisible = useFolderVisibility()
-  const reduced = useReducedMotion()
   const { setPathAs } = usePath()
   const objIcon = (
     <Icon
@@ -35,15 +32,7 @@ export const GridItem = (props: { obj: StoreObj; index: number }) => {
   } = useSelectWithMouse()
   return (
     <Show when={isVisible(props.obj)}>
-      <Motion.div
-        class="ux-file-row"
-        initial={{ opacity: reduced() ? 1 : 0 }}
-        animate={{ opacity: 1 }}
-        transition={{ duration: reduced() ? 0 : 0.2 }}
-        style={{
-          width: "100%",
-        }}
-      >
+      <div class="ux-file-row">
         <VStack
           classList={{ selected: !!props.obj.selected }}
           class="grid-item viselect-item"
@@ -142,7 +131,7 @@ export const GridItem = (props: { obj: StoreObj; index: number }) => {
             </Text>
           </Show>
         </VStack>
-      </Motion.div>
+      </div>
     </Show>
   )
 }

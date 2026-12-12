@@ -1,4 +1,5 @@
 import { joinBase } from "~/utils"
+import { version as mermaidVersion } from "mermaid/package.json"
 import {
   name as pkgName,
   version as pkgVersion,
@@ -22,14 +23,8 @@ export const useCDN = () => {
   }
 
   // Read version from package.json dependencies (strips ^ ~ prefixes)
-  const dep = (name: string) => {
-    const ver = (pkgDeps as Record<string, string>)[name]
-    if (!ver)
-      throw new Error(
-        `[useCDN] "${name}" not found in package.json dependencies`,
-      )
-    return ver.replace(/^[^\d]*/, "")
-  }
+  const dep = (name: keyof typeof pkgDeps) =>
+    pkgDeps[name].replace(/^[^\d]*/, "")
 
   const res = (path: string) => {
     return `${resource}/${path}`
@@ -49,7 +44,7 @@ export const useCDN = () => {
 
   const mermaidJSPath = () => {
     return import.meta.env.VITE_LITE === "true"
-      ? npm("mermaid", dep("mermaid"), "dist/mermaid.min.js")
+      ? npm("mermaid", mermaidVersion, "dist/mermaid.min.js")
       : `${static_path}/mermaid/mermaid.min.js`
   }
 

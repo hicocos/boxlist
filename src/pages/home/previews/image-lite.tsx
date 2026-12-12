@@ -2,10 +2,12 @@ import {
   createMemo,
   createSignal,
   createEffect,
+  on,
   onCleanup,
   onMount,
   Show,
 } from "solid-js"
+import axios from "axios"
 import type PhotoSwipe from "photoswipe"
 import type { SlideData } from "photoswipe"
 import { uxText } from "~/utils/ux"
@@ -17,7 +19,7 @@ import {
   type ImageTask,
 } from "./image-requests"
 import { useLink, useRouter } from "~/hooks"
-import { objStore, password, getHistoryScope } from "~/store"
+import { ObjStore, objStore, password, getHistoryScope } from "~/store"
 import { Obj } from "~/types"
 import { ext, fsList, pathDir } from "~/utils"
 import { createDerivativeMedia, type DerivativeMedia } from "~/utils/derivative-policy"
@@ -43,11 +45,11 @@ const ImageLite = (props: Props) => {
   const { replace, pathname, isShare } = useRouter()
   const { rawLink } = useLink()
   const label = uxText
-  const [siblings, setSiblings] = createSignal<Obj[]>([])
+  const directory = createMemo(() => pathDir(pathname()) || "/")
   const images = createMemo(() => {
-    const list = (
-      props.images || (siblings().length ? siblings() : objStore.objs)
-    ).filter((o) => !o.is_dir && nativeImage(o.name))
+    const siblings =
+      props.images ?? (objStore.objsPath === directory() ? objStore.objs : [])
+    const list = siblings.filter((o) => !o.is_dir && nativeImage(o.name))
     return list.some((o) => o.name === objStore.obj.name)
       ? list
       : [objStore.obj]
@@ -73,8 +75,10 @@ const ImageLite = (props: Props) => {
   const scope = createMemo(() => {
     getHistoryScope()
     if (props.images) return
-    const directory = pathDir(pathname())
-    const batch = createDerivativeStatusBatch(isShare() && directory === "/@s" ? pathname() : directory, password())
+    const batch = createDerivativeStatusBatch(
+      isShare() && directory() === "/@s" ? pathname() : directory(),
+      password(),
+    )
     onCleanup(() => batch.dispose())
     return batch
   })
@@ -103,25 +107,24 @@ const ImageLite = (props: Props) => {
       }
     })
   })
-  createEffect(() => {
-    const directory = pathDir(pathname())
-    if (props.images || (isShare() && directory === "/@s")) return
-    setSiblings([])
-    let cancelled = false
-    onCleanup(() => {
-      cancelled = true
-    })
-    // Direct file URLs do not populate objStore.objs. Fetch metadata only,
-    // after current image has begun loading; never download an entire gallery.
-    void fsList(directory, password())
-      .then((resp) => {
-        if (!cancelled && !disposed && resp.code === 200) {
-          setSiblings(resp.data.content || [])
-          if (loaded() && !gallery) warmNeighbours(currentIndex(), mediaItems())
-        }
+  createEffect(
+    on([directory, password, getHistoryScope], ([path, pwd]) => {
+      if (props.images || (isShare() && path === "/@s")) return
+      // Only a complete listing of this directory can be used for navigation.
+      if (
+        objStore.objsPath === path &&
+        objStore.objs.length === objStore.total &&
+        objStore.objs.some((obj) => obj.name === objStore.obj.name)
+      ) return
+      const request = axios.CancelToken.source()
+      onCleanup(() => request.cancel())
+      void fsList(path, pwd, 1, 0, false, request.token).then((resp) => {
+        if (request.token.reason || disposed || resp.code !== 200) return
+        ObjStore.setSiblings(path, resp.data.content ?? [], resp.data.total)
+        if (loaded() && !gallery) warmNeighbours(currentIndex(), mediaItems())
       })
-      .catch(() => {})
-  })
+    }),
+  )
   const go = (index: number) => {
     const obj = images()[index]
     if (!obj) return

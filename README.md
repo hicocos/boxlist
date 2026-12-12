@@ -6,7 +6,7 @@
 
 [![构建状态](https://github.com/hicocos/boxlist/actions/workflows/publish-image.yml/badge.svg)](https://github.com/hicocos/boxlist/actions/workflows/publish-image.yml)
 
-[快速安装](#安装) · [使用文档](DEPLOYMENT.md) · [镜像下载](https://github.com/hicocos/boxlist/pkgs/container/boxlist) · [问题反馈](https://github.com/hicocos/boxlist/issues)
+[快速安装](#安装) · [使用文档](DEPLOYMENT.md) · [更新日志](CHANGELOG.md) · [镜像下载](https://github.com/hicocos/boxlist/pkgs/container/boxlist) · [问题反馈](https://github.com/hicocos/boxlist/issues)
 
 </div>
 

@@ -20,7 +20,6 @@ import (
 	"github.com/OpenListTeam/OpenList/v4/internal/model"
 	internalnet "github.com/OpenListTeam/OpenList/v4/internal/net"
 	"github.com/OpenListTeam/OpenList/v4/internal/op"
-	"github.com/OpenListTeam/OpenList/v4/internal/stream"
 	"github.com/OpenListTeam/OpenList/v4/pkg/http_range"
 	"github.com/OpenListTeam/OpenList/v4/server/common"
 )
@@ -217,19 +216,10 @@ func retryAfter(header string, now time.Time) time.Duration {
 	return 0
 }
 
-func openSource(ctx context.Context, link *model.Link, size int64) (io.ReadCloser, error) {
-	if link == nil {
-		return nil, errors.New("invalid_source_link")
-	}
+func openSource(ctx context.Context, link *model.Link) (io.ReadCloser, error) {
 	if link.RangeReader != nil {
-		copy := *link
-		copy.Concurrency = 0
-		copy.PartSize = 0
-		reader, e := stream.GetRangeReaderFromLink(size, &copy)
-		if e != nil {
-			return nil, e
-		}
-		return reader.RangeRead(ctx, http_range.Range{Start: 0, Length: -1})
+		// Read sequentially from the driver. The caller owns the link and its closers.
+		return link.RangeReader.RangeRead(ctx, http_range.Range{Start: 0, Length: -1})
 	}
 	if e := sourceURLAllowed(link.URL); e != nil {
 		return nil, e
@@ -288,7 +278,7 @@ func (m *Manager) download(ctx context.Context, b *boundStorage, obj model.Obj, 
 		return 0, errors.New("invalid_source_link")
 	}
 	defer link.Close()
-	reader, e := openSource(ctx, link, obj.GetSize())
+	reader, e := openSource(ctx, link)
 	if e != nil {
 		return 0, e
 	}

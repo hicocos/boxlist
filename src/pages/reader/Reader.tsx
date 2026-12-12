@@ -10,9 +10,9 @@ import {
   Show,
   Suspense,
 } from "solid-js"
-import { useRouter } from "~/hooks"
+import { useRouter, useT, useTitle } from "~/hooks"
 import { getLinkByDirAndObj } from "~/hooks/useLink"
-import { me, password } from "~/store"
+import { getSetting, me, password } from "~/store"
 import { Obj } from "~/types"
 import { fsList, joinBase } from "~/utils"
 import { clearHistory, getDirectoryReturnHref, getHistoryScope, getReaderDirectorySnapshot } from "~/store/history"
@@ -26,7 +26,6 @@ import {
 } from "./reader-utils"
 import { createDerivativeMedia, readerQuality, readyDerivative, type ReaderQuality } from "~/utils/derivative-policy"
 import { createDerivativeStatusBatch, probeDerivative } from "~/utils/derivatives"
-import { useT } from "~/hooks"
 import SingleReader from "./SingleReader"
 import ReaderTools from "./ReaderTools"
 import "./reader-workspace.css"
@@ -40,6 +39,10 @@ export default function Reader() {
     typeof searchParams.dir === "string" ? searchParams.dir : "/",
   )
   const t = useT()
+  const directoryName = createMemo(() =>
+    directory().split("/").filter(Boolean).pop() || t("manage.sidemenu.home"),
+  )
+  useTitle(() => `${directoryName()} · ${t("reader.title")} | ${getSetting("site_title")}`)
   const [quality, setQuality] = createSignal<ReaderQuality>((() => {
     try { return readerQuality(localStorage.getItem("openlist-reader-quality")) } catch { return "preview" }
   })())
@@ -194,7 +197,7 @@ export default function Reader() {
         setNotice("")
       })
       if (!validDirectory(dir)) {
-        setError("目录地址无效，请从文件目录进入阅读页。")
+        setError(t("reader.invalid_folder"))
         setLoading(false)
         return
       }
@@ -223,7 +226,7 @@ export default function Reader() {
       try {
         for (let page = 1; !cached; page++) {
           const timeout = setTimeout(
-            () => cancel.cancel("目录请求超时，请重试"),
+            () => cancel.cancel(t("reader.folder_timeout")),
             30000,
           )
           const response = await fsList(
@@ -233,17 +236,16 @@ export default function Reader() {
             200,
             false,
             cancel.token,
-          )
-          clearTimeout(timeout)
+          ).finally(() => clearTimeout(timeout))
           if (stopped) return
           if (response.code !== 200) {
             clearHistory(dir)
-            throw new Error(response.message || "目录读取失败")
+            throw new Error(response.message || t("reader.folder_failed"))
           }
           const content = response.data.content || []
           const total = response.data.total
           if (!Number.isFinite(total) || total < 0)
-            throw new Error("目录返回了无效的总数")
+            throw new Error(t("reader.invalid_total"))
           let added = 0
           for (const obj of content) {
             if (seen.has(obj.name)) continue
@@ -254,14 +256,12 @@ export default function Reader() {
           count += added
           setLoadedEntries(count)
           setTotalEntries(total)
-          if (count > 100000) throw new Error("目录过大，请按章节拆分后阅读")
+          if (count > 100000) throw new Error(t("reader.too_large"))
           if (count >= total) break
           if (!added || !content.length)
-            throw new Error("目录分页未返回完整内容，请重试")
+            throw new Error(t("reader.incomplete"))
           if (page >= 500 || count >= 100000)
-            throw new Error(
-              "目录过大，请按章节拆分后阅读（本页最多读取十万条目录记录）",
-            )
+            throw new Error(t("reader.entry_limit"))
         }
         if (stopped) return
         setFiles([...collected.values()])
@@ -282,7 +282,7 @@ export default function Reader() {
         setLoading(false)
       } catch (e) {
         if (stopped) return
-        setError(e instanceof Error ? e.message : "目录读取失败")
+        setError(e instanceof Error ? e.message : t("reader.folder_failed"))
         setLoading(false)
       }
     }),
@@ -306,7 +306,7 @@ export default function Reader() {
       if (document.fullscreenElement) await document.exitFullscreen()
       else await document.documentElement.requestFullscreen()
     } catch {
-      setNotice("当前浏览器不支持网页全屏，可以使用浏览器的全屏功能。")
+      setNotice(t("reader.fullscreen_unavailable"))
     }
   }
   const returnUrl = () =>
@@ -337,23 +337,22 @@ export default function Reader() {
             data-restore-history
             onClick={returnToDirectory}
           >
-            ‹ 返回目录
+            ‹ {t("reader.back")}
           </a>
           <strong class="reader-title" title={directory()}>
-            {directory().split("/").filter(Boolean).pop() || "首页"}
+            {directoryName()}
           </strong>
           <button
             type="button"
             onClick={toggleFullscreen}
-            aria-label={fullscreen() ? "退出全屏" : "全屏"}
           >
-            {fullscreen() ? "退出全屏" : "全屏"}
+            {fullscreen() ? t("reader.exit_fullscreen") : t("reader.fullscreen")}
           </button>
           <a
             href={returnUrl()}
             data-restore-history
             onClick={returnToDirectory}
-            aria-label="关闭阅读页"
+            aria-label={t("reader.close_reader")}
             class="reader-close"
           >
             ×
@@ -384,7 +383,7 @@ export default function Reader() {
           <span>{t("derivatives.missing_preview")}</span>
           <button
             type="button"
-            aria-label="关闭提示"
+            aria-label={t("reader.dismiss_notice")}
             onClick={() => setDismissMissingPreview(true)}
           >
             ×
@@ -396,7 +395,7 @@ export default function Reader() {
           {notice()}
           <button
             type="button"
-            aria-label="关闭提示"
+            aria-label={t("reader.dismiss_notice")}
             onClick={() => setNotice("")}
           >
             ×
@@ -405,22 +404,25 @@ export default function Reader() {
       </Show>
       <Show when={loading()}>
         <p class="reader-message" role="status">
-          正在读取目录… {loadedEntries()} / {totalEntries() || "…"} 条
+          {t("reader.reading_folder", {
+            loaded: loadedEntries(),
+            total: totalEntries() || "…",
+          })}
         </p>
       </Show>
       <Show when={error()}>
         <div class="reader-message" role="alert">
           <p>{error()}</p>
-          <p>受限目录请先返回解锁。</p>
+          <p>{t("reader.unlock")}</p>
           <button type="button" onClick={() => setReload(reload() + 1)}>
-            重试
+            {t("reader.retry")}
           </button>
           <a
             href={returnUrl()}
             data-restore-history
             onClick={returnToDirectory}
           >
-            返回目录
+            {t("reader.back")}
           </a>
         </div>
       </Show>
@@ -429,8 +431,7 @@ export default function Reader() {
           when={items().length > 0}
           fallback={
             <p class="reader-message">
-              此目录没有可直接显示的图片。支持 JPG、PNG、GIF、WebP、SVG、AVIF
-              等浏览器原生格式。
+              {t("reader.no_supported_images")}
             </p>
           }
         >
@@ -446,7 +447,7 @@ export default function Reader() {
             }
           >
             <Suspense
-              fallback={<p class="reader-message">正在打开连读模式…</p>}
+              fallback={<p class="reader-message">{t("reader.opening_continuous")}</p>}
             >
               <ContinuousReader
                 items={items()}

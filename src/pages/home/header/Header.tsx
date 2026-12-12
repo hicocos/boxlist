@@ -13,7 +13,7 @@ import { UserMethods } from "~/types"
 import { BsSearch } from "solid-icons/bs"
 import { FiLogIn, FiSliders } from "solid-icons/fi"
 import { useRouter, useT } from "~/hooks"
-import { CenterLoading, LinkWithBase } from "~/components"
+import { LinkWithBase } from "~/components"
 import { Container } from "../Container"
 import { bus } from "~/utils"
 import { Layout } from "./layout"
@@ -61,19 +61,20 @@ export const Header = () => {
           <HStack class="header-left" h="44px">
             <LinkWithBase
               class="header-logo-link"
-              href={
-                UserMethods.is_guest(me())
-                  ? "/@login?redirect=%2F%40manage"
-                  : "/@manage"
-              }
-              aria-label={t("home.footer.manage")}
-              title={t("home.footer.manage")}
+              href={manageHref()}
+              aria-label={manageLabel()}
+              title={manageLabel()}
             >
               <Image
                 src={logo()!}
+                alt=""
                 h="$full"
                 w="auto"
-                fallback={<CenterLoading />}
+                fallback={
+                  <span class="header-site-name">
+                    {getSetting("site_title") || "BoxList"}
+                  </span>
+                }
               />
             </LinkWithBase>
           </HStack>

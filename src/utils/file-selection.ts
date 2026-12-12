@@ -30,14 +30,15 @@ export function changeSelection<T>(
     let anchor: T | null =
       state.anchor !== null && allowed.has(state.anchor) ? state.anchor : null
     if (anchor === null) {
-      anchor =
-        visible.reduce<T | null>((nearest, item, i) => {
-          if (!current.has(item)) return nearest
-          return nearest === null ||
-            Math.abs(i - index) < Math.abs(visible.indexOf(nearest) - index)
-            ? item
-            : nearest
-        }, null) ?? target
+      let distance = Infinity
+      anchor = target
+      for (let i = 0; i < visible.length; i++) {
+        const delta = Math.abs(i - index)
+        if (delta < distance && current.has(visible[i])) {
+          distance = delta
+          anchor = visible[i]
+        }
+      }
     }
     const baseline = state.baseline ?? current
     const next = new Set([...baseline].filter((item) => allowed.has(item)))

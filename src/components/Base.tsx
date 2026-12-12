@@ -201,7 +201,13 @@ export function SelectWrapper<T extends string | number>(props: {
   contentProps?: ComponentProps<typeof SelectContent>
 }) {
   return (
-    <Select size={props.size} value={props.value} onChange={props.onChange}>
+    // Hope UI's exit transition can unmount a menu that has already reopened.
+    <Select
+      motionPreset="none"
+      size={props.size}
+      value={props.value}
+      onChange={props.onChange}
+    >
       <SelectTrigger
         borderColor={props.alwaysShowBorder ? "$info5" : undefined}
         w={props.w}

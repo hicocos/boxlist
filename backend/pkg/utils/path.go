@@ -4,6 +4,7 @@ import (
 	"net/url"
 	stdpath "path"
 	"strings"
+	"unicode"
 
 	"github.com/OpenListTeam/OpenList/v4/internal/errs"
 )
@@ -22,6 +23,26 @@ func FixAndCleanPath(path string) string {
 		path = "/" + path
 	}
 	return stdpath.Clean(path)
+}
+
+// FoldPath uses the smallest rune in each SimpleFold cycle to match strings.EqualFold,
+// including cases such as Greek final sigma and the Kelvin sign.
+func FoldPath(path string) string {
+	return strings.Map(func(r rune) rune {
+		if r <= unicode.MaxASCII {
+			if 'a' <= r && r <= 'z' {
+				return r - ('a' - 'A')
+			}
+			return r
+		}
+		for {
+			next := unicode.SimpleFold(r)
+			if next <= r {
+				return next
+			}
+			r = next
+		}
+	}, path)
 }
 
 // PathAddSeparatorSuffix Add path '/' suffix

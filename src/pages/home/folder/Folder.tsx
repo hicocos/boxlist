@@ -28,20 +28,11 @@ import { ContextMenu } from "./context-menu"
 import { Pager } from "./Pager"
 import { useLink, useRouter, useT } from "~/hooks"
 import { ObjType } from "~/types"
-import { bus } from "~/utils"
-import lightGallery from "lightgallery"
-import lgThumbnail from "lightgallery/plugins/thumbnail"
-import lgZoom from "lightgallery/plugins/zoom"
-import lgAutoplay from "lightgallery/plugins/autoplay"
-import lgFullscreen from "lightgallery/plugins/fullscreen"
-import "lightgallery/css/lightgallery-bundle.css"
-import "./gallery.css"
-import { LightGallery } from "lightgallery/lightgallery"
+import { bus, notify } from "~/utils"
+import type { createFolderGallery } from "./gallery"
 import { Button } from "@hope-ui/solid"
 import { ThumbnailContext } from "~/components/DerivativeThumbnail"
 import { useDirectoryThumbnails } from "./derivative-thumbnails"
-import { createDerivativeMedia, type DerivativeMedia } from "~/utils/derivative-policy"
-import { probeDerivative } from "~/utils/derivatives"
 import { ItemCheckbox, useFolderVisibility } from "./helper"
 import { GalleryEntry, ReaderEntry } from "../reader-entry"
 import { loadSortState, saveSortState } from "~/utils/file-sort"
@@ -108,77 +99,50 @@ const Folder = () => {
     objStore.objs.filter((obj) => obj.type === ObjType.IMAGE && isVisible(obj)),
   )
 
-  let dynamicGallery: LightGallery | undefined
-  const galleryMedia = new Map<string, DerivativeMedia>()
-  let galleryAbort = new AbortController()
-  const emptyThumb = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='80' height='60'%3E%3C/svg%3E"
-  const thumbnailError = async (event: Event) => {
-    const image = event.target
-    if (!(image instanceof HTMLImageElement) || !image.closest(".openlist-folder-gallery .lg-thumb-item")) return
-    const url = image.getAttribute("src") || ""
-    const media = galleryMedia.get(url)
-    if (!media) return
-    const controller = galleryAbort
-    const next = await media.recover(url, controller.signal)
-    if (controller.signal.aborted || !image.isConnected) return
-    if (next) galleryMedia.set(next.url, media)
-    image.src = next?.url || emptyThumb
-  }
-  document.addEventListener("error", thumbnailError, true)
-  const initGallery = () => {
-    galleryAbort.abort()
-    galleryAbort = new AbortController()
-    galleryMedia.clear()
-    dynamicGallery = lightGallery(document.createElement("div"), {
-      addClass: "lightgallery-container openlist-folder-gallery",
-      dynamic: true,
-      thumbnail: local["show_gallery_thumbnails"] === "visible",
-      // Remove only rotate/flip; retain zoom, fullscreen and slideshow.
-      plugins: [lgZoom, lgThumbnail, lgAutoplay, lgFullscreen],
-      actualSize: true,
-      showZoomInOutIcons: false,
-      closable: true,
-      showCloseIcon: true,
-      // The library hides the close icon on phones unless explicitly enabled.
-      mobileSettings: {
-        controls: false,
-        showCloseIcon: true,
-        download: false,
-      },
-      dynamicEl: images().map((obj) => {
-        const raw = rawLink(obj, true)
-        const media = createDerivativeMedia({ profile: "thumb", probe: probeDerivative,
-          derivatives: thumbnails.derivatives(obj.name) ?? obj.derivatives,
-          upstream: obj.thumb, refresh: signal => thumbnails.refresh(obj.name, signal) })
-        const thumb = media.source()?.url
-        if (thumb) galleryMedia.set(thumb, media)
-        return {
-          src: raw,
-          thumb: thumb || emptyThumb,
-          subHtml: `<h4>${obj.name.replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" } as Record<string, string>)[c])}</h4>`,
-        }
-      }),
-    })
+  let gallery: ReturnType<typeof createFolderGallery> | undefined
+  let galleryRequest = 0
+  const clearGallery = () => {
+    galleryRequest++
+    gallery?.destroy()
+    gallery = undefined
   }
   createEffect(
-    on([images, thumbnails.revision, () => local["show_gallery_thumbnails"]], () => {
-      galleryAbort.abort()
-      dynamicGallery?.destroy()
-      dynamicGallery = undefined
-    }),
+    on(
+      [images, thumbnails.revision, () => local["show_gallery_thumbnails"]],
+      clearGallery,
+    ),
   )
-  bus.on("gallery", (name) => {
-    if (!dynamicGallery) {
-      initGallery()
+  const openGallery = async (name: string) => {
+    const index = images().findIndex((obj) => obj.name === name)
+    if (index < 0) return
+    if (!gallery) {
+      const request = ++galleryRequest
+      const module = await import("./gallery").catch(() => undefined)
+      if (request !== galleryRequest) return
+      if (!module) {
+        notify.error(
+          uxText(
+            "画廊加载失败，请重试。",
+            "Could not load the gallery. Please try again.",
+            "畫廊載入失敗，請重試。",
+          ),
+        )
+        return
+      }
+      gallery = module.createFolderGallery(
+        images(),
+        rawLink,
+        thumbnails,
+        local["show_gallery_thumbnails"] === "visible",
+      )
     }
-    dynamicGallery?.openGallery(images().findIndex((obj) => obj.name === name))
-  })
+    gallery.open(index)
+  }
+  bus.on("gallery", openGallery)
   onCleanup(() => {
-    bus.off("gallery")
+    bus.off("gallery", openGallery)
     refreshController.abort()
-    galleryAbort.abort()
-    document.removeEventListener("error", thumbnailError, true)
-    dynamicGallery?.destroy()
+    clearGallery()
   })
   const t = useT()
   return (

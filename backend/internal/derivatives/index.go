@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"path"
+	"slices"
 	"strings"
 	"time"
 
@@ -83,7 +84,8 @@ func (m *Manager) storages(ctx context.Context) ([]model.Storage, error) {
 	return rows, e
 }
 func newSource(s *model.Storage, p, rev string) DerivativeSource {
-	return DerivativeSource{Key: digest(Binding(s), p), PathKey: digest(p), ParentKey: digest(path.Dir(p)), StorageID: s.ID, Binding: Binding(s), Path: p, Revision: rev, ObservedAt: time.Now()}
+	binding := Binding(s)
+	return DerivativeSource{Key: digest(binding, p), PathKey: digest(p), ParentKey: digest(path.Dir(p)), StorageID: s.ID, Binding: binding, Path: p, Revision: rev, ObservedAt: time.Now()}
 }
 
 func sourceFromObject(s *model.Storage, p string, obj model.Obj) DerivativeSource {
@@ -153,6 +155,8 @@ func observeSources(tx *gorm.DB, sources []DerivativeSource) error {
 	return nil
 }
 
+const lookupBatchSize = 500
+
 func (m *Manager) Lookup(ctx context.Context, parent string, objs []model.Obj) (map[string]map[string]Artifact, error) {
 	result := map[string]map[string]Artifact{}
 	if !m.cfg.Enabled {
@@ -162,52 +166,67 @@ func (m *Manager) Lookup(ctx context.Context, parent string, objs []model.Obj) (
 	if e != nil {
 		return result, e
 	}
-	rows, e := m.storages(ctx)
-	if e != nil {
-		return result, e
+	// Most listed objects have never been scanned. Look up their path keys
+	// first so only tracked sources need storage, binding and revision checks.
+	objects := make(map[string]model.Obj)
+	var keys []string
+	for _, obj := range objs {
+		if obj == nil || obj.IsDir() || !validName(obj.GetName()) {
+			continue
+		}
+		p := path.Join(parent, obj.GetName())
+		if _, seen := objects[p]; !seen {
+			objects[p] = obj
+			keys = append(keys, digest(p))
+		}
 	}
-	paths := []string{}
-	sources := []DerivativeSource{}
-	seen := map[string]bool{}
-	for _, o := range objs {
-		if o == nil || o.IsDir() || !validName(o.GetName()) {
-			continue
-		}
-		p := path.Join(parent, o.GetName())
-		if seen[p] {
-			continue
-		}
-		seen[p] = true
-		s, e := storageForPath(rows, p)
-		if e != nil {
-			continue
-		}
-		paths = append(paths, p)
-		sources = append(sources, sourceFromObject(s, p, o))
-	}
-	// Browsing must not write a source row for every object on every page.
-	// Only invalidate previously tracked sources whose version actually changed;
-	// creation belongs to explicit scans/generation. This also avoids SQLite
-	// reader-to-writer upgrade contention while the worker persists progress.
-	changed := []DerivativeSource{}
-	for start := 0; start < len(sources); start += 100 {
-		end := min(start+100, len(sources))
-		keys := make([]string, 0, end-start)
-		for _, s := range sources[start:end] {
-			keys = append(keys, s.PathKey)
-		}
+	var rows []model.Storage
+	var paths []string
+	var changed []DerivativeSource
+	bindings := make(map[uint]string)
+	for batch := range slices.Chunk(keys, lookupBatchSize) {
 		var known []DerivativeSource
-		if e = m.db.WithContext(ctx).Where("path_key IN ?", keys).Find(&known).Error; e != nil {
+		if e = m.db.WithContext(ctx).Where("path_key IN ?", batch).Find(&known).Error; e != nil {
 			return result, e
 		}
-		byPath := map[string][]DerivativeSource{}
-		for _, s := range known {
-			byPath[s.PathKey] = append(byPath[s.PathKey], s)
+		if len(known) == 0 {
+			continue
 		}
-		for _, s := range sources[start:end] {
-			for _, old := range byPath[s.PathKey] {
-				if !s.ObservedAt.IsZero() && (old.ObservedAt.IsZero() || !s.ObservedAt.Before(old.ObservedAt)) && (old.Binding != s.Binding || old.Revision != s.Revision || old.Deleted) {
-					changed = append(changed, s)
+		if rows == nil {
+			rows, e = m.storages(ctx)
+			if e != nil {
+				return result, e
+			}
+		}
+		byPath := make(map[string][]DerivativeSource, len(known))
+		for _, old := range known {
+			byPath[old.Path] = append(byPath[old.Path], old)
+		}
+		for p, previous := range byPath {
+			obj, ok := objects[p]
+			if !ok {
+				continue
+			}
+			storage, err := storageForPath(rows, p)
+			if err != nil {
+				continue
+			}
+			paths = append(paths, p)
+			observed := model.ObjObservedAt(obj)
+			if observed.IsZero() {
+				continue
+			}
+			binding, ok := bindings[storage.ID]
+			if !ok {
+				binding = Binding(storage)
+				bindings[storage.ID] = binding
+			}
+			revision := Revision(obj)
+			for _, old := range previous {
+				if (old.ObservedAt.IsZero() || !observed.Before(old.ObservedAt)) && (old.Binding != binding || old.Revision != revision || old.Deleted) {
+					source := newSource(storage, p, revision)
+					source.ObservedAt = observed
+					changed = append(changed, source)
 					break
 				}
 			}
@@ -258,17 +277,16 @@ func (m *Manager) lookupPaths(ctx context.Context, paths []string, storages []mo
 			keys = append(keys, k)
 		}
 	}
-	for start := 0; start < len(keys); start += 200 {
-		end := start + 200
-		if end > len(keys) {
-			end = len(keys)
-		}
-		batch := keys[start:end]
+	bindings := map[uint]string{}
+	for batch := range slices.Chunk(keys, lookupBatchSize) {
 		var sources []DerivativeSource
 		if e := m.db.WithContext(ctx).Where("path_key IN ? AND deleted = ?", batch, false).Find(&sources).Error; e != nil {
 			return result, e
 		}
-		latest := map[string]DerivativeSource{}
+		if len(sources) == 0 {
+			continue
+		}
+		latest := make(map[string]DerivativeSource, len(sources))
 		for _, s := range sources {
 			latest[s.Key] = s
 		}
@@ -276,7 +294,6 @@ func (m *Manager) lookupPaths(ctx context.Context, paths []string, storages []mo
 		if e := m.db.WithContext(ctx).Where("path_key IN ? AND state = ? AND version = ?", batch, "ready", ProfileVersion).Find(&arts).Error; e != nil {
 			return result, e
 		}
-		bindings := map[uint]string{}
 		for _, a := range arts {
 			if wanted[a.PathKey] != a.Path {
 				continue

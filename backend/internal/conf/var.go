@@ -10,8 +10,8 @@ var (
 	BuiltAt    string = "unknown"
 	GitAuthor  string = "unknown"
 	GitCommit  string = "unknown"
-	Version    string = "boxlist-v1.2.4"
-	WebVersion string = "boxlist-v1.2.4"
+	Version    string = "boxlist-v1.2.5"
+	WebVersion string = "boxlist-v1.2.5"
 )
 
 var (

@@ -48,9 +48,8 @@ export default defineConfig(({ command }) => ({
   },
   resolve: {
     alias: {
-      "~": path.resolve(__dirname, "src"),
-      // "@solidjs/router": path.resolve(__dirname, "solid-router/src"),
-      "solid-icons": path.resolve(__dirname, "node_modules/solid-icons"),
+      "~": path.resolve(import.meta.dirname, "src"),
+      "solid-icons": path.resolve(import.meta.dirname, "node_modules/solid-icons"),
     },
   },
   plugins: [

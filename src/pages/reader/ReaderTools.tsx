@@ -85,11 +85,11 @@ export default function ReaderTools(props: {
   onCleanup(() => document.removeEventListener("keydown", keydown))
   return (
     <>
-      <nav class="reader-dock" aria-label="阅读导航">
+      <nav class="reader-dock" aria-label={t("reader.navigation")}>
         <Show when={!props.immersive}>
           <button
             type="button"
-            aria-label="上一张"
+            aria-label={t("reader.previous")}
             disabled={props.index === 0}
             onClick={() => props.onJump(props.index - 1)}
           >
@@ -100,13 +100,13 @@ export default function ReaderTools(props: {
             type="button"
             onClick={() => open("pages")}
             aria-haspopup="dialog"
-            aria-label="浏览缩略图"
+            aria-label={t("reader.browse_thumbnails")}
           >
             <span>
               {props.index + 1}{" "}
               <span class="reader-muted">/ {props.items.length}</span>
             </span>
-            <small>缩略图</small>
+            <small>{t("reader.thumbnails")}</small>
           </button>
           <input
             class="reader-progress-slider"
@@ -114,13 +114,16 @@ export default function ReaderTools(props: {
             min="1"
             max={props.items.length}
             value={props.index + 1}
-            aria-label="阅读进度"
-            aria-valuetext={`第 ${props.index + 1} 张，共 ${props.items.length} 张`}
+            aria-label={t("reader.progress")}
+            aria-valuetext={t("reader.position", {
+              index: props.index + 1,
+              total: props.items.length,
+            })}
             onInput={(e) => props.onJump(Number(e.currentTarget.value) - 1)}
           />
           <button
             type="button"
-            aria-label="下一张"
+            aria-label={t("reader.next")}
             disabled={props.index === props.items.length - 1}
             onClick={() => props.onJump(props.index + 1)}
           >
@@ -131,7 +134,7 @@ export default function ReaderTools(props: {
             onClick={() => open("settings")}
             aria-haspopup="dialog"
           >
-            设置
+            {t("reader.settings")}
           </button>
         </Show>
         <button
@@ -139,7 +142,7 @@ export default function ReaderTools(props: {
           aria-pressed={props.immersive}
           onClick={() => props.onImmersive(!props.immersive)}
         >
-          {props.immersive ? "显示工具" : "沉浸"}
+          {props.immersive ? t("reader.show_tools") : t("reader.immersive")}
         </button>
       </nav>
       <dialog
@@ -163,13 +166,13 @@ export default function ReaderTools(props: {
         <header class="reader-panel-header">
           <div>
             <small class="reader-muted">
-              {panel() === "pages" ? "页面导航" : "阅读偏好"}
+              {panel() === "pages" ? t("reader.pages") : t("reader.preferences")}
             </small>
             <h2 id="reader-panel-title">
-              {panel() === "pages" ? "缩略图" : "阅读设置"}
+              {panel() === "pages" ? t("reader.thumbnails") : t("reader.reading_settings")}
             </h2>
           </div>
-          <button type="button" autofocus aria-label="关闭面板" onClick={close}>
+          <button type="button" autofocus aria-label={t("reader.close_panel")} onClick={close}>
             ×
           </button>
         </header>
@@ -186,7 +189,7 @@ export default function ReaderTools(props: {
                     navigate(n - 1)
                 }}
               >
-                <label for="reader-page-number">跳到</label>
+                <label for="reader-page-number">{t("reader.jump_to")}</label>
                 <input
                   id="reader-page-number"
                   type="number"
@@ -195,10 +198,10 @@ export default function ReaderTools(props: {
                   value={jumpValue()}
                   onInput={(e) => setJumpValue(e.currentTarget.value)}
                   required
-                  aria-label="跳到第几张"
+                  aria-label={t("reader.page_number")}
                 />
                 <span>/ {props.items.length}</span>
-                <button type="submit">跳转</button>
+                <button type="submit">{t("reader.jump")}</button>
               </form>
               <div class="reader-thumbnails">
                 <For each={thumbnails()}>
@@ -206,7 +209,10 @@ export default function ReaderTools(props: {
                     <button
                       type="button"
                       class="reader-thumbnail"
-                      aria-label={`第 ${page() * pageSize + i() + 1} 张：${image.name}`}
+                      aria-label={t("reader.thumbnail_label", {
+                        index: page() * pageSize + i() + 1,
+                        name: image.name,
+                      })}
                       aria-current={
                         page() * pageSize + i() === props.index
                           ? "page"
@@ -220,7 +226,6 @@ export default function ReaderTools(props: {
                         alt=""
                         loading="lazy"
                         decoding="async"
-                        fallbackErr={<span aria-hidden="true">▧</span>}
                       />
                       <span>{page() * pageSize + i() + 1}</span>
                       <small title={image.name}>{image.name}</small>
@@ -231,14 +236,14 @@ export default function ReaderTools(props: {
               <Show when={props.items.length > pageSize}>
                 <nav
                   class="reader-thumbnail-pagination"
-                  aria-label="缩略图分页"
+                  aria-label={t("reader.thumbnail_pages")}
                 >
                   <button
                     type="button"
                     disabled={page() === 0}
                     onClick={() => setPage(page() - 1)}
                   >
-                    上一组
+                    {t("reader.previous_group")}
                   </button>
                   <span>
                     {page() + 1} / {Math.ceil(props.items.length / pageSize)}
@@ -248,7 +253,7 @@ export default function ReaderTools(props: {
                     disabled={(page() + 1) * pageSize >= props.items.length}
                     onClick={() => setPage(page() + 1)}
                   >
-                    下一组
+                    {t("reader.next_group")}
                   </button>
                 </nav>
               </Show>
@@ -264,46 +269,46 @@ export default function ReaderTools(props: {
             <p class="reader-muted">{t("derivatives.quality_hint")}</p>
           </fieldset>
           <fieldset>
-            <legend>阅读方式</legend>
+            <legend>{t("reader.reading_mode")}</legend>
             <div class="reader-segments">
               <button
                 type="button"
                 aria-pressed={props.mode === "continuous"}
                 onClick={() => props.onMode("continuous")}
               >
-                纵向连读
+                {t("reader.continuous")}
               </button>
               <button
                 type="button"
                 aria-pressed={props.mode === "single"}
                 onClick={() => props.onMode("single")}
               >
-                单张翻页
+                {t("reader.single")}
               </button>
             </div>
             <p class="reader-muted">
               {props.mode === "continuous"
-                ? "向下滚动，双击图片可单张查看。"
-                : "左右滑动翻页，双击图片可放大。"}
+                ? t("reader.continuous_hint")
+                : t("reader.single_hint")}
             </p>
           </fieldset>
           <Show when={props.mode === "continuous"}>
             <fieldset>
-              <legend>画面布局</legend>
+              <legend>{t("reader.layout")}</legend>
               <label class="reader-setting-row" for="reader-width">
-                阅读宽度
+                {t("reader.width")}
                 <select
                   id="reader-width"
                   value={props.width}
                   onChange={(e) => props.onWidth(e.currentTarget.value)}
                 >
-                  <option value="comfortable">舒适</option>
-                  <option value="wide">宽幅</option>
-                  <option value="full">铺满</option>
+                  <option value="comfortable">{t("reader.comfortable")}</option>
+                  <option value="wide">{t("reader.wide")}</option>
+                  <option value="full">{t("reader.full_width")}</option>
                 </select>
               </label>
               <label class="reader-setting-row">
-                <span>图片间留白</span>
+                <span>{t("reader.gap")}</span>
                 <input
                   type="checkbox"
                   checked={props.gap === 4}
@@ -313,9 +318,9 @@ export default function ReaderTools(props: {
             </fieldset>
           </Show>
           <fieldset>
-            <legend>专注阅读</legend>
+            <legend>{t("reader.focus_mode")}</legend>
             <label class="reader-setting-row">
-              <span>隐藏工具栏</span>
+              <span>{t("reader.hide_toolbar")}</span>
               <input
                 type="checkbox"
                 checked={props.immersive}
@@ -323,30 +328,30 @@ export default function ReaderTools(props: {
               />
             </label>
             <button type="button" onClick={props.onFullscreen}>
-              切换全屏
+              {t("reader.toggle_fullscreen")}
             </button>
           </fieldset>
           <details class="reader-shortcuts">
-            <summary>键盘快捷键</summary>
+            <summary>{t("reader.shortcuts")}</summary>
             <dl>
               <div>
-                <dt>上一张 / 下一张</dt>
+                <dt>{t("reader.previous_next")}</dt>
                 <dd>← / →</dd>
               </div>
               <div>
-                <dt>第一张 / 最后一张</dt>
+                <dt>{t("reader.first_last")}</dt>
                 <dd>Home / End</dd>
               </div>
               <div>
-                <dt>缩略图 / 设置</dt>
+                <dt>{t("reader.thumbnails_settings")}</dt>
                 <dd>G / S</dd>
               </div>
               <div>
-                <dt>沉浸 / 全屏</dt>
+                <dt>{t("reader.focus_fullscreen")}</dt>
                 <dd>H / F</dd>
               </div>
               <div>
-                <dt>关闭面板 / 退出沉浸</dt>
+                <dt>{t("reader.escape")}</dt>
                 <dd>Esc</dd>
               </div>
             </dl>

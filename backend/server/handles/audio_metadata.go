@@ -3,7 +3,6 @@ package handles
 import (
 	"crypto/sha256"
 	"fmt"
-	"slices"
 	"strings"
 
 	"github.com/OpenListTeam/OpenList/v4/internal/audiotags"
@@ -57,30 +56,11 @@ func supportedAudioObject(obj model.Obj) bool {
 	return !obj.IsDir() && obj.GetSize() >= 11 && audiotags.Supported(obj.GetName())
 }
 
-// Reuse the directory authorization for ordinary children. Explicit file
-// rules still go through the same lookup used by the single-file endpoint.
-func audioListAccess(user *model.User, directoryMeta *model.Meta, password string) func(string) bool {
-	var rules []model.Meta
-	var loaded bool
-	var loadErr error
+func audioListAccess(user *model.User, password string) func(string) bool {
 	return func(path string) bool {
-		if !loaded {
-			rules, loadErr = op.GetMetaSnapshot()
-			loaded = true
-		}
-		if loadErr != nil {
+		meta, err := op.GetNearestMeta(path)
+		if err != nil && !errors.Is(errors.Cause(err), errs.MetaNotFound) {
 			return false
-		}
-		path = utils.FixAndCleanPath(path)
-		meta := directoryMeta
-		if slices.ContainsFunc(rules, func(rule model.Meta) bool {
-			return strings.EqualFold(utils.FixAndCleanPath(rule.Path), path)
-		}) {
-			var err error
-			meta, err = op.GetNearestMeta(path)
-			if err != nil && !errors.Is(errors.Cause(err), errs.MetaNotFound) {
-				return false
-			}
 		}
 		return common.CanAccess(user, meta, path, password)
 	}

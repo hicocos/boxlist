@@ -37,7 +37,7 @@ import {
   mergeDirectoryPage,
   validPage,
 } from "~/store/navigation-state"
-import { fsGet, fsList, pathJoin, notify } from "~/utils"
+import { fsGet, fsList, pathDir, pathJoin, notify } from "~/utils"
 import { uxText } from "~/utils/ux"
 import type { FsListResp, Resp } from "~/types"
 import { useRouter } from "./useRouter"
@@ -136,7 +136,7 @@ export const usePath = () => {
     // Never retain privileged cached rows after an explicit access rejection.
     if (kind === "permission" || kind === "password") {
       clearHistory(pathname())
-      ObjStore.setObjs([])
+      ObjStore.setSiblings("", [], 0)
       if (kind === "password") {
         ObjStore.setErr("")
         setDirectoryFailure(failure)
@@ -161,8 +161,7 @@ export const usePath = () => {
 
   const applyList = (data: FsListResp["data"], items = data.content ?? []) => {
     batch(() => {
-      ObjStore.setObjs(items)
-      ObjStore.setTotal(Math.max(0, data.total))
+      ObjStore.setFolder(pathname(), items, Math.max(0, data.total))
       ObjStore.setReadme(data.readme)
       ObjStore.setHeader(data.header)
       ObjStore.setWrite(data.write)
@@ -225,8 +224,7 @@ export const usePath = () => {
       batch(() => {
         setGlobalPage(Math.min(page, maxPage))
         if (onlyList) {
-          ObjStore.setObjs(items)
-          ObjStore.setTotal(total)
+          ObjStore.setSiblings(path || "/", items, total)
         } else applyList(data, append ? items.slice(0, total) : items)
       })
       knownDirectories.set(path, true)
@@ -277,6 +275,8 @@ export const usePath = () => {
       return handleFolder(path, index, undefined, false, force)
     }
     batch(() => {
+      if (objStore.objsPath !== (pathDir(path) || "/"))
+        ObjStore.setSiblings("", [], 0)
       ObjStore.setReadme(data.readme)
       ObjStore.setHeader(data.header)
       ObjStore.setRelated(data.related ?? [])

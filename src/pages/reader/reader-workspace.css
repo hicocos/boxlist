@@ -39,6 +39,11 @@
   background: #202329f5;
   box-shadow: 0 8px 32px #0005;
 }
+.directory-reader .reader-single-tools button,
+.directory-reader .reader-panel-header button,
+.directory-reader .reader-dock button {
+  min-width: 44px;
+}
 .directory-reader .reader-dock button {
   background: transparent;
   border-color: transparent;
@@ -46,6 +51,7 @@
 .directory-reader .reader-dock .reader-page-trigger {
   display: flex;
   flex-direction: column;
+  flex-shrink: 1;
   min-width: 78px;
   gap: 1px;
   font-variant-numeric: tabular-nums;
@@ -182,14 +188,16 @@
   border-radius: 4px;
 }
 .directory-reader .reader-thumbnail span {
-  position: absolute;
-  top: 10px;
-  left: 10px;
   min-width: 24px;
   padding: 2px 6px;
   border-radius: 4px;
   background: #17191ee6;
   font-variant-numeric: tabular-nums;
+}
+.directory-reader .reader-thumbnail img + span {
+  position: absolute;
+  top: 10px;
+  left: 10px;
 }
 .directory-reader .reader-thumbnail small {
   overflow: hidden;
@@ -206,7 +214,14 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 8px;
   margin-top: 20px;
+}
+.directory-reader .reader-thumbnail-pagination button {
+  flex-shrink: 1;
+}
+.directory-reader .reader-thumbnail-pagination span {
+  white-space: nowrap;
 }
 .directory-reader .reader-single-stage {
   height: calc(100dvh - 300px);
@@ -263,6 +278,7 @@
   }
   .directory-reader .reader-dialog {
     width: 100%;
+    max-width: 100%;
     max-height: calc(100dvh - 16px);
     margin: auto 0 0;
     padding: 20px 16px max(20px, env(safe-area-inset-bottom));
@@ -273,5 +289,18 @@
   }
   .directory-reader .reader-thumbnail img {
     height: 105px;
+  }
+}
+@media (max-width: 360px) {
+  .directory-reader .reader-dock {
+    width: calc(100% - 12px);
+    padding: 3px;
+  }
+  .directory-reader .reader-dock button {
+    padding-inline: 4px;
+    font-size: 13px;
+  }
+  .directory-reader .reader-page-trigger .reader-muted {
+    white-space: nowrap;
   }
 }

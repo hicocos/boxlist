@@ -1,4 +1,5 @@
 import { batch, createComputed, createRoot, createSignal } from "solid-js"
+import { unwrap } from "solid-js/store"
 import { ObjStore, objStore, State, password } from "~/store/obj"
 import { me } from "./user"
 import { getPagination } from "./settings"
@@ -63,6 +64,7 @@ export const ensureHistoryScope = () => {
     credential = token
     directoryPassword = password()
     HistoryMap.clear()
+    ObjStore.set({ objsPath: "" })
     active = undefined
     restoreGeneration++
     cancelDirectoryRequests()
@@ -82,6 +84,7 @@ queueMicrotask(() =>
 window.addEventListener("storage", (event) => {
   if (event.key === "token") {
     HistoryMap.clear()
+    ObjStore.set({ objsPath: "" })
     active = undefined
     restoreGeneration++
     cancelDirectoryRequests()
@@ -140,12 +143,10 @@ export const recordHistory = (
       return rect.bottom > 0 && rect.top < window.innerHeight
     })
   const name = element && itemName(element)
-  const obj = JSON.parse(JSON.stringify(objStore))
-  obj.state = State.Folder
   const routePage = validPage(page ?? active.routePage)
   const history: History = {
     path: directory,
-    obj,
+    obj: { ...unwrap(objStore), state: State.Folder },
     page: getDirectoryPage(),
     routePage,
     scroll: window.scrollY,
@@ -157,10 +158,12 @@ export const recordHistory = (
     openedName: clicked ? itemName(clicked) : undefined,
     pagination: paginationKey(),
   }
+  // Use one serialization for both the snapshot and its byte budget.
+  const serialized = JSON.stringify(history)
   HistoryMap.set(
     getHistoryKey(directory, routePage),
-    history,
-    JSON.stringify(history).length * 2,
+    JSON.parse(serialized),
+    serialized.length * 2,
   )
   changed()
 }
@@ -317,6 +320,8 @@ document.addEventListener(
     )
       return
     const source = event.target instanceof Element ? event.target : null
+    // Row checkboxes live inside the link but never navigate.
+    if (source?.closest(".viselect-item label, .viselect-item input")) return
     const link = source?.closest<HTMLAnchorElement>("a[href]")
     if (
       !link ||

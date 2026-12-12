@@ -2,6 +2,8 @@ package fs
 
 import (
 	"context"
+	"path"
+
 	"github.com/OpenListTeam/OpenList/v4/internal/conf"
 	"github.com/OpenListTeam/OpenList/v4/internal/errs"
 	"github.com/OpenListTeam/OpenList/v4/internal/model"
@@ -9,7 +11,6 @@ import (
 	"github.com/OpenListTeam/OpenList/v4/server/common"
 	"github.com/pkg/errors"
 	log "github.com/sirupsen/logrus"
-	"path"
 )
 
 // List files
@@ -57,23 +58,27 @@ func list(ctx context.Context, path string, args *ListArgs) ([]model.Obj, error)
 }
 
 func filterReadableObjs(objs []model.Obj, user *model.User, reqPath string, parentMeta *model.Meta) ([]model.Obj, error) {
-	var result []model.Obj
+	// Merge owns this slice, so filtering cannot change the driver's cache.
+	result := objs[:0]
 	for _, obj := range objs {
-		var meta *model.Meta
+		if !obj.IsDir() && parentMeta == nil {
+			result = append(result, obj)
+			continue
+		}
+		meta := parentMeta
 		objPath := path.Join(reqPath, obj.GetName())
 		if obj.IsDir() {
 			var err error
 			meta, err = op.GetNearestMeta(objPath)
 			if err != nil && !errors.Is(errors.Cause(err), errs.MetaNotFound) {
-				return result, err
+				return nil, err
 			}
-		} else {
-			meta = parentMeta
 		}
 		if common.CanRead(user, meta, objPath) {
 			result = append(result, obj)
 		}
 	}
+	clear(objs[len(result):])
 	return result, nil
 }
 

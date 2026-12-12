@@ -21,9 +21,9 @@ import {
   sortObjs,
 } from "~/store"
 import { OrderBy } from "~/store"
-import { Col, cols, ListItem } from "./ListItem"
+import { Col, cols, useListItem } from "./ListItem"
 import { ItemCheckbox, useSelectWithMouse } from "./helper"
-import { bus } from "~/utils"
+import { bus, hoverColor } from "~/utils"
 import { markPrimaryReady } from "~/app/primary-ready"
 import { GalleryEntry, ReaderEntry } from "../reader-entry"
 import { uxText } from "~/utils/ux"
@@ -152,7 +152,14 @@ const ListLayout = () => {
   const [initialOrder, setInitialOrder] = createSignal<OrderBy>()
   const [initialReverse, setInitialReverse] = createSignal(false)
 
-  const { registerSelectContainer, captureContentMenu } = useSelectWithMouse()
+  const selection = useSelectWithMouse()
+  const renderItem = useListItem(selection)
+  const {
+    registerSelectContainer,
+    captureContentMenu,
+    openWithDoubleClick,
+    toggleWithClick,
+  } = selection
   registerSelectContainer()
 
   createEffect(
@@ -181,6 +188,11 @@ const ListLayout = () => {
       onDragOver={onDragOver}
       oncapture:contextmenu={captureContentMenu}
       class="list viselect-container"
+      style={{
+        "--file-row-hover": hoverColor(),
+        "--file-row-cursor":
+          openWithDoubleClick() || toggleWithClick() ? "default" : "pointer",
+      }}
       w="$full"
       spacing="$1"
     >
@@ -190,11 +202,7 @@ const ListLayout = () => {
         initialReverse={initialReverse()}
         readerEntry
       />
-      <For each={objStore.objs}>
-        {(obj, i) => {
-          return <ListItem obj={obj} index={i()} />
-        }}
-      </For>
+      <For each={objStore.objs}>{renderItem}</For>
       <Show when={local["show_count_msg"] === "visible"}>
         <Text size="sm" color="$neutral11">
           {countMsg()}

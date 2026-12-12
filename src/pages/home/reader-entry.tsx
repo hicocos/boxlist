@@ -1,15 +1,20 @@
-import { Show } from "solid-js"
+import { createMemo, Show } from "solid-js"
 import { objStore } from "~/store"
 import { ObjType } from "~/types"
 import { useRouter } from "~/hooks"
 import { bus, joinBase } from "~/utils"
 import { uxText } from "~/utils/ux"
 import { isReaderImage } from "../reader/reader-utils"
+import { useFolderVisibility } from "./folder/helper"
 import "./reader-entry.css"
 
 export const GalleryEntry = () => {
-  const first = () =>
-    objStore.objs.find((obj) => !obj.is_dir && obj.type === ObjType.IMAGE)
+  const isVisible = useFolderVisibility()
+  const first = createMemo(() =>
+    objStore.objs.find(
+      (obj) => !obj.is_dir && obj.type === ObjType.IMAGE && isVisible(obj),
+    ),
+  )
   return (
     <Show when={first()}>
       <button

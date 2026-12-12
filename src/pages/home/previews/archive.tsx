@@ -10,7 +10,6 @@ import {
   Icon,
   useColorMode,
 } from "@hope-ui/solid"
-import { Motion } from "solid-motionone"
 import {
   batch,
   createEffect,
@@ -61,13 +60,13 @@ import naturalSort from "typescript-natural-sort"
 import Password from "~/pages/home/Password"
 import { useSelectWithMouse } from "~/pages/home/folder/helper"
 import { getIconByObj } from "~/utils/icon"
+import { uxText } from "~/utils/ux"
 import createMutex from "~/utils/mutex"
 import { Item, Menu, useContextMenu } from "solid-contextmenu"
 import { TbCopy, TbLink } from "solid-icons/tb"
 import { SiteDownloadIcon } from "~/components/SiteIcon"
 import { Operations } from "~/pages/home/toolbar/operations"
 import "solid-contextmenu/dist/style.css"
-import { useReducedMotion } from "~/hooks/useReducedMotion"
 import { FileName } from "../folder/FileName"
 
 const download = (url: string) => {
@@ -85,21 +84,10 @@ type ListItemProps = {
 }
 
 const ListItem = (props: ListItemProps) => {
-  const reducedMotion = useReducedMotion()
   const { show } = useContextMenu({ id: 2 })
   const { isMouseSupported } = useSelectWithMouse()
   return (
-    <Motion.div
-      class="ux-file-row"
-      initial={
-        reducedMotion() ? { opacity: 1, scale: 1 } : { opacity: 0, scale: 0.95 }
-      }
-      animate={{ opacity: 1, scale: 1 }}
-      transition={{ duration: reducedMotion() ? 0 : 0.2 }}
-      style={{
-        width: "100%",
-      }}
-    >
+    <div class="ux-file-row ux-archive-row">
       <HStack
         class="list-item viselect-item"
         data-index={props.index}
@@ -157,7 +145,7 @@ const ListItem = (props: ListItemProps) => {
           {formatDate(props.obj.modified)}
         </Text>
       </HStack>
-    </Motion.div>
+    </div>
   )
 }
 
@@ -491,7 +479,7 @@ const Preview = () => {
               changeFile("")
             }}
           >
-            根目录
+            {uxText("根目录", "Root folder", "根目錄")}
           </BreadcrumbLink>
         </BreadcrumbItem>
         <For each={innerPaths()}>

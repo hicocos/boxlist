@@ -1,6 +1,69 @@
+.list {
+  --file-name-width: 76%;
+  --file-size-width: 24%;
+  --file-modified-width: 0%;
+}
+.list .file-link {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  padding: 8px;
+  border-radius: 8px;
+  cursor: var(--file-row-cursor);
+  transition: background-color 0.2s, box-shadow 0.2s;
+}
+.list .file-link:is(:hover, .selected) {
+  background-color: var(--file-row-hover);
+}
+.file-link > .name-box {
+  display: flex;
+  align-items: center;
+  column-gap: 4px;
+  width: var(--file-name-width);
+}
+.file-link > :is(.size, .modified) {
+  color: var(--hope-colors-neutral11);
+  text-align: right;
+}
+.file-link > .size {
+  width: var(--file-size-width);
+}
+.file-link > .modified {
+  display: none;
+  width: var(--file-modified-width);
+}
+@media (min-width: 48rem) {
+  .list {
+    --file-name-width: 50%;
+    --file-size-width: 17%;
+    --file-modified-width: 33%;
+  }
+  .file-link > .modified {
+    display: block;
+  }
+}
 .ux-file-row {
   position: relative;
   min-width: 0;
+  width: 100%;
+}
+.image-images > .ux-file-row {
+  width: auto;
+  flex-grow: 1;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .ux-file-row {
+    animation: ux-row-in 0.2s ease-out;
+  }
+  .ux-archive-row {
+    --row-start-transform: scale(0.95);
+  }
+  @keyframes ux-row-in {
+    from {
+      opacity: 0;
+      transform: var(--row-start-transform, none);
+    }
+  }
 }
 .ux-file-row > .list-item {
   min-height: 48px;
@@ -126,7 +189,6 @@
   background: transparent;
   cursor: pointer;
   text-align: inherit;
-  flex-shrink: 0;
 }
 .ux-sort-label {
   min-width: 0;

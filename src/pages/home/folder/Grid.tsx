@@ -1,7 +1,6 @@
 import { Box, Grid, Text } from "@hope-ui/solid"
 import { For, Show, onMount } from "solid-js"
 import { GridItem } from "./GridItem"
-import "lightgallery/css/lightgallery-bundle.css"
 import { smartCountMsg, local, objStore } from "~/store"
 import { useSelectWithMouse } from "./helper"
 import { markPrimaryReady } from "~/app/primary-ready"

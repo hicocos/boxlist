@@ -28,6 +28,7 @@ const initialObjStore = {
   related: [] as Obj[],
 
   objs: [] as StoreObj[],
+  objsPath: "",
   total: 0,
 
   readme: "",
@@ -44,10 +45,10 @@ const [objStore, setObjStore] = createStore<
   }
 >(initialObjStore)
 
-const setObjs = (objs: Obj[]) => {
+// A file preview can load its neighbours without becoming a directory.
+const setSiblings = (path: string, objs: Obj[], total: number) => {
   selectionState = emptySelectionState<StoreObj>()
-  setObjStore("objs", objs)
-  setObjStore("obj", "is_dir", true)
+  setObjStore({ objsPath: path, objs, total })
 }
 
 export const ObjStore = {
@@ -55,7 +56,7 @@ export const ObjStore = {
     setObjStore(data)
   },
   setObj: (obj: Obj) => {
-    setObjStore("obj", obj)
+    setObjStore({ obj })
   },
   setRawUrl: (raw_url: string) => {
     setObjStore("raw_url", raw_url)
@@ -63,9 +64,10 @@ export const ObjStore = {
   setProvider: (provider: string) => {
     setObjStore("provider", provider)
   },
-  setObjs: setObjs,
-  setTotal: (total: number) => {
-    setObjStore("total", total)
+  setSiblings,
+  setFolder: (path: string, objs: Obj[], total: number) => {
+    setSiblings(path, objs, total)
+    setObjStore("obj", "is_dir", true)
   },
   setReadme: (readme: string) => setObjStore("readme", readme),
   setHeader: (header: string) => setObjStore("header", header),
@@ -73,16 +75,6 @@ export const ObjStore = {
   setWrite: (write: boolean) => setObjStore("write", write),
   setWriteContentBypass: (write_content_bypass: boolean) =>
     setObjStore("write_content_bypass", write_content_bypass),
-  // setGetResp: (resp: FsGetResp) => {
-  //   setObjStore("obj", resp.data);
-  //   setObjs(resp.data.related);
-  //   setObjStore("readme", resp.data.readme);
-  // },
-  // setListResp: (resp: FsListResp) => {
-  //   setObjs(resp.data.content);
-  //   setObjStore("readme", resp.data.readme);
-  //   setObjStore("write", resp.data.write);
-  // },
   setState: (state: State) => setObjStore("state", state),
   setDirectUploadTools: (tools?: string[]) =>
     setObjStore("direct_upload_tools", tools),
@@ -126,8 +118,14 @@ export const registerSelectionScope = (get: () => StoreObj[]) => {
     }
   }
 }
-export const selectableObjs = () =>
-  visibleSelection(objStore.objs, selectionScope()?.get() ?? [])
+export const selectableObjs = createMemo(() => {
+  const scope = selectionScope()
+  return scope ? visibleSelection(objStore.objs, scope.get()) : []
+})
+
+export const selectedObjs = createMemo(() =>
+  selectableObjs().filter((obj) => obj.selected),
+)
 
 export const hasSelectableTargets = (
   targets: readonly StoreObj[],
@@ -150,8 +148,27 @@ const applySelection = (selected: ReadonlySet<StoreObj>) => {
 
 /** Restore drag/click snapshots without interpreting a held Shift key. */
 export const restoreSelectedObjs = (objects: readonly StoreObj[]) => {
+  if (objects === selectedObjs()) return
   const allowed = new Set(selectableObjs())
   applySelection(new Set(objects.filter((obj) => allowed.has(obj))))
+}
+
+/** A drag event can cross many rows. Publish the entire change together. */
+export const applyDragSelection = (added: StoreObj[], removed: StoreObj[]) => {
+  if (!added.length && !removed.length) return
+  const allowed = new Set(selectableObjs())
+  const selected = new Set(selectedObjs())
+  for (const obj of added) {
+    if (!allowed.has(obj)) continue
+    selected.add(obj)
+    selectionState = { anchor: obj, baseline: null }
+  }
+  for (const obj of removed) {
+    if (!allowed.has(obj)) continue
+    selected.delete(obj)
+    selectionState = emptySelectionState()
+  }
+  applySelection(selected)
 }
 
 export const selectObj = (
@@ -188,11 +205,8 @@ export const selectAll = (checked: boolean) => {
   applySelection(new Set(checked ? selectableObjs() : []))
 }
 
-export const selectedObjs = () => selectableObjs().filter((obj) => obj.selected)
-
 export const allChecked = () => {
-  const visible = selectableObjs()
-  return visible.length > 0 && visible.every((obj) => obj.selected)
+  return selectedNum() > 0 && selectedNum() === selectableObjs().length
 }
 
 export const oneChecked = () => {

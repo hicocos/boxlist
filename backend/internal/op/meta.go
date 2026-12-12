@@ -1,155 +1,143 @@
 package op
 
 import (
+	"fmt"
 	stdpath "path"
-	"strings"
 	"sync"
-	"time"
+	"sync/atomic"
 
 	"github.com/OpenListTeam/OpenList/v4/internal/db"
 	"github.com/OpenListTeam/OpenList/v4/internal/errs"
 	"github.com/OpenListTeam/OpenList/v4/internal/model"
-	"github.com/OpenListTeam/OpenList/v4/pkg/singleflight"
 	"github.com/OpenListTeam/OpenList/v4/pkg/utils"
-	"github.com/OpenListTeam/go-cache"
-	"github.com/pkg/errors"
-	"gorm.io/gorm"
 )
 
-var metaCache = cache.NewMemCache(cache.WithShards[*model.Meta](2))
-var metaSnapshotMu sync.Mutex
-var metaSnapshot []model.Meta
-var metaSnapshotLoaded bool
-
-// metaG maybe not needed
-var metaG singleflight.Group[*model.Meta]
-
-func GetNearestMeta(path string) (*model.Meta, error) {
-	return getNearestMeta(utils.FixAndCleanPath(path))
+// Index the rules, never the unbounded set of paths visited by a listing or
+// search. Published indexes are immutable, including their backing slice.
+type metaIndex struct {
+	rules  []model.Meta
+	exact  map[string]*model.Meta
+	folded map[string]*model.Meta
 }
-func getNearestMeta(path string) (*model.Meta, error) {
-	var metas []model.Meta
-	loaded := false
+
+var metaSnapshotMu sync.Mutex // serializes loads and metadata edits
+var metaSnapshot atomic.Pointer[metaIndex]
+
+func newMetaIndex(rules []model.Meta) *metaIndex {
+	idx := &metaIndex{
+		rules:  rules,
+		exact:  make(map[string]*model.Meta, len(rules)),
+		folded: make(map[string]*model.Meta, len(rules)),
+	}
+	for i := range rules {
+		rule := &rules[i]
+		idx.exact[rule.Path] = rule
+		key := utils.FoldPath(utils.FixAndCleanPath(rule.Path))
+		if _, exists := idx.folded[key]; exists {
+			idx.folded[key] = nil // ambiguous unless the exact spelling matches
+		} else {
+			idx.folded[key] = rule
+		}
+	}
+	return idx
+}
+
+func (idx *metaIndex) nearest(path string) (*model.Meta, error) {
+	if len(idx.rules) == 0 {
+		return nil, errs.MetaNotFound
+	}
+	path = utils.FixAndCleanPath(path)
+	folded := utils.FoldPath(path)
 	for {
-		meta, err := GetMetaByPath(path)
-		if err == nil {
-			return meta, nil
+		if rule := idx.exact[path]; rule != nil {
+			return rule, nil
 		}
-		if errors.Cause(err) != errs.MetaNotFound {
-			return nil, err
-		}
-		if !loaded {
-			metas, err = getMetaSnapshot()
-			if err != nil {
-				return nil, err
+		if rule, ok := idx.folded[folded]; ok {
+			if rule == nil {
+				return nil, fmt.Errorf("multiple metas match %q case-insensitively", path)
 			}
-			loaded = true
-		}
-		var matched *model.Meta
-		for i := range metas {
-			if !strings.EqualFold(utils.FixAndCleanPath(metas[i].Path), path) {
-				continue
-			}
-			if matched != nil {
-				return nil, errors.Errorf("multiple metas match %q case-insensitively", path)
-			}
-			matched = &metas[i]
-		}
-		if matched != nil {
-			return matched, nil
+			return rule, nil
 		}
 		if path == "/" {
 			return nil, errs.MetaNotFound
 		}
-		path = stdpath.Dir(path)
+		path, folded = stdpath.Dir(path), stdpath.Dir(folded)
 	}
 }
 
-func getMetaSnapshot() ([]model.Meta, error) {
+func getMetaIndex() (*metaIndex, error) {
+	if idx := metaSnapshot.Load(); idx != nil {
+		return idx, nil
+	}
 	metaSnapshotMu.Lock()
 	defer metaSnapshotMu.Unlock()
-	if metaSnapshotLoaded {
-		return metaSnapshot, nil
+	if idx := metaSnapshot.Load(); idx != nil {
+		return idx, nil
 	}
-	metas, err := db.GetAllMetas()
+	rules, err := db.GetAllMetas()
 	if err != nil {
 		return nil, err
 	}
-	metaSnapshot = metas
-	metaSnapshotLoaded = true
-	return metaSnapshot, nil
+	idx := newMetaIndex(rules)
+	metaSnapshot.Store(idx)
+	return idx, nil
+}
+
+func GetNearestMeta(path string) (*model.Meta, error) {
+	idx, err := getMetaIndex()
+	if err != nil {
+		return nil, err
+	}
+	return idx.nearest(path)
 }
 
 // GetMetaSnapshot returns a read-only view of the current metadata rules.
 func GetMetaSnapshot() ([]model.Meta, error) {
-	return getMetaSnapshot()
+	idx, err := getMetaIndex()
+	if err != nil {
+		return nil, err
+	}
+	return idx.rules, nil
 }
 
 func GetMetaByPath(path string) (*model.Meta, error) {
-	return getMetaByPath(utils.FixAndCleanPath(path))
-}
-func getMetaByPath(path string) (*model.Meta, error) {
-	meta, ok := metaCache.Get(path)
-	if ok {
-		if meta == nil {
-			return meta, errs.MetaNotFound
-		}
-		return meta, nil
+	idx, err := getMetaIndex()
+	if err != nil {
+		return nil, err
 	}
-	meta, err, _ := metaG.Do(path, func() (*model.Meta, error) {
-		_meta, err := db.GetMetaByPath(path)
-		if err != nil {
-			if errors.Is(err, gorm.ErrRecordNotFound) {
-				metaCache.Set(path, nil)
-				return nil, errs.MetaNotFound
-			}
-			return nil, err
-		}
-		metaCache.Set(path, _meta, cache.WithEx[*model.Meta](time.Hour))
-		return _meta, nil
-	})
-	return meta, err
+	if rule := idx.exact[utils.FixAndCleanPath(path)]; rule != nil {
+		return rule, nil
+	}
+	return nil, errs.MetaNotFound
 }
 
 func DeleteMetaById(id uint) error {
-	old, err := db.GetMetaById(id)
-	if err != nil {
-		return err
-	}
-	metaCache.Del(old.Path)
 	metaSnapshotMu.Lock()
 	defer metaSnapshotMu.Unlock()
-	err = db.DeleteMetaById(id)
-	metaSnapshot = nil
-	metaSnapshotLoaded = false
-	return err
+	if _, err := db.GetMetaById(id); err != nil {
+		return err
+	}
+	metaSnapshot.Store(nil)
+	return db.DeleteMetaById(id)
 }
 
 func UpdateMeta(u *model.Meta) error {
 	u.Path = utils.FixAndCleanPath(u.Path)
-	old, err := db.GetMetaById(u.ID)
-	if err != nil {
-		return err
-	}
-	metaCache.Del(old.Path)
-	metaCache.Del(u.Path)
 	metaSnapshotMu.Lock()
 	defer metaSnapshotMu.Unlock()
-	err = db.UpdateMeta(u)
-	metaSnapshot = nil
-	metaSnapshotLoaded = false
-	return err
+	if _, err := db.GetMetaById(u.ID); err != nil {
+		return err
+	}
+	metaSnapshot.Store(nil)
+	return db.UpdateMeta(u)
 }
 
 func CreateMeta(u *model.Meta) error {
 	u.Path = utils.FixAndCleanPath(u.Path)
-	metaCache.Del(u.Path)
 	metaSnapshotMu.Lock()
 	defer metaSnapshotMu.Unlock()
-	err := db.CreateMeta(u)
-	metaSnapshot = nil
-	metaSnapshotLoaded = false
-	return err
+	metaSnapshot.Store(nil)
+	return db.CreateMeta(u)
 }
 
 func GetMetaById(id uint) (*model.Meta, error) {

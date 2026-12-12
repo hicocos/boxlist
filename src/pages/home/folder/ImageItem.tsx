@@ -1,5 +1,4 @@
 import { Center, VStack, Icon } from "@hope-ui/solid"
-import { Motion } from "solid-motionone"
 import { useContextMenu } from "solid-contextmenu"
 import { batch, Show } from "solid-js"
 import { CenterLoading } from "~/components"
@@ -9,14 +8,12 @@ import { ObjType, StoreObj } from "~/types"
 import { bus } from "~/utils"
 import { getIconByObj } from "~/utils/icon"
 import { ItemCheckbox, useSelectWithMouse, useFolderVisibility } from "./helper"
-import { useReducedMotion } from "~/hooks/useReducedMotion"
 import { FileName } from "./FileName"
 import { uxText } from "~/utils/ux"
 import { DerivativeThumbnail } from "~/components/DerivativeThumbnail"
 
 export const ImageItem = (props: { obj: StoreObj; index: number }) => {
   const isVisible = useFolderVisibility()
-  const reduced = useReducedMotion()
   const { setPathAs } = usePath()
   const objIcon = (
     <Icon color={getMainColor()} boxSize="$12" as={getIconByObj(props.obj)} />
@@ -37,15 +34,7 @@ export const ImageItem = (props: { obj: StoreObj; index: number }) => {
         props.obj.type === ObjType.IMAGE
       }
     >
-      <Motion.div
-        class="ux-file-row"
-        initial={{ opacity: reduced() ? 1 : 0 }}
-        animate={{ opacity: 1 }}
-        transition={{ duration: reduced() ? 0 : 0.2 }}
-        style={{
-          "flex-grow": 1,
-        }}
-      >
+      <div class="ux-file-row">
         <VStack
           w="$full"
           classList={{ selected: !!props.obj.selected }}
@@ -135,7 +124,7 @@ export const ImageItem = (props: { obj: StoreObj; index: number }) => {
           </Center>
           <FileName name={props.obj.name} />
         </VStack>
-      </Motion.div>
+      </div>
     </Show>
   )
 }

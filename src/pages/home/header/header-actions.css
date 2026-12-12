@@ -16,6 +16,14 @@
   max-width: 100%;
   object-fit: contain;
 }
+.header .header-site-name {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-size: 1.125rem;
+  font-weight: 700;
+  color: var(--glass-link, var(--hope-colors-info9));
+}
 .header .header-right {
   flex-shrink: 0;
 }

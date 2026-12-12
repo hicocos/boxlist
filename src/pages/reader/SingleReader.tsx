@@ -73,11 +73,11 @@ export default function SingleReader(props: {
     document.removeEventListener("visibilitychange", visibility)
   })
   return (
-    <section class="reader-single" aria-label="单张阅读">
+    <section class="reader-single" aria-label={t("reader.single_view")}>
       <div class="reader-single-tools">
         <button
           type="button"
-          aria-label="上一张"
+          aria-label={t("reader.previous")}
           disabled={props.index === 0}
           onClick={() => move(-1)}
         >
@@ -88,7 +88,7 @@ export default function SingleReader(props: {
           aria-pressed={zoom()}
           onClick={() => setZoom(!zoom())}
         >
-          {zoom() ? "适应屏幕" : t("derivatives.zoom")}
+          {zoom() ? t("reader.fit") : t("derivatives.zoom")}
         </button>
         <button
           type="button"
@@ -111,16 +111,16 @@ export default function SingleReader(props: {
           }}
         >
           {props.items.length <= 1
-            ? "仅一张"
+            ? t("reader.one_image")
             : playing()
-              ? "暂停"
+              ? t("reader.pause")
               : ended() || props.index >= props.items.length - 1
-                ? "从头播放"
-                : "播放"}
+                ? t("reader.restart")
+                : t("reader.play")}
         </button>
         <button
           type="button"
-          aria-label="下一张"
+          aria-label={t("reader.next")}
           disabled={props.index >= props.items.length - 1}
           onClick={() => move(1)}
         >
@@ -128,16 +128,21 @@ export default function SingleReader(props: {
         </button>
       </div>
       <Show when={playing()}>
-        <div class="reader-playback" aria-label="自动播放进度">
+        <div class="reader-playback" aria-label={t("reader.playback_progress")}>
           <span class="reader-playback-label">
             {state() === "ready"
-              ? `${(Math.ceil((slideDuration - elapsed()) / 100) / 10).toFixed(1)} 秒后${props.index === props.items.length - 1 ? "结束" : "下一张"}`
-              : "正在加载下一张…"}
+              ? t(
+                  props.index === props.items.length - 1
+                    ? "reader.ends_in"
+                    : "reader.next_in",
+                  { seconds: (Math.ceil((slideDuration - elapsed()) / 100) / 10).toFixed(1) },
+                )
+              : t("reader.loading_next")}
           </span>
           <div
             class="reader-playback-track"
             role="progressbar"
-            aria-label="当前图片播放进度"
+            aria-label={t("reader.slide_progress")}
             aria-valuemin={0}
             aria-valuemax={100}
             aria-valuenow={Math.round((elapsed() / slideDuration) * 100)}
@@ -247,14 +252,14 @@ export default function SingleReader(props: {
               setRetry(retry() + 1)
             }}
           >
-            重试
+            {t("reader.retry")}
           </button>
           <Show when={!props.items[props.index]?.media?.blocked()}><a
             href={props.items[props.index]?.original || props.items[props.index]?.src}
             target="_blank"
             rel="noopener noreferrer"
           >
-            打开原图
+            {t("reader.open_original")}
           </a></Show>
         </p>
       </Show>

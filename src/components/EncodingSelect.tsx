@@ -4,6 +4,7 @@ import chardet from "chardet"
 import { createEffect } from "solid-js"
 
 const MIN_CONFIDENCE = 30
+const SAMPLE_BYTES = 64 * 1024
 
 const encodingLabels = [
   "utf-8",
@@ -76,6 +77,21 @@ function detectBOM(buffer: Uint8Array): string | undefined {
   return undefined
 }
 
+// A mostly ASCII document with a few UTF-8 characters can score higher as
+// Windows-1252. Keep NUL and escape sequences for UTF-16 and ISO-2022 detection.
+function detectUTF8(buffer: Uint8Array, partial: boolean) {
+  if (buffer.includes(0) || buffer.includes(0x1b)) return
+  try {
+    // The sample may end in the middle of a multi-byte character.
+    new TextDecoder("utf-8", { fatal: true }).decode(buffer, {
+      stream: partial,
+    })
+    return "utf-8"
+  } catch {
+    return undefined
+  }
+}
+
 /**
  * Detect encoding using chardet with confidence filtering.
  * Returns the best match or undefined if no confident match found.
@@ -105,9 +121,15 @@ export function EncodingSelect(props: {
     // Skip detection for strings - they are already decoded (TextEncoder always produces UTF-8)
     if (!data || typeof data === "string") return
 
-    const buffer = new Uint8Array(data)
-
-    const detected = detectBOM(buffer) ?? detectByChardet(buffer)
+    const buffer = new Uint8Array(
+      data,
+      0,
+      Math.min(data.byteLength, SAMPLE_BYTES),
+    )
+    const detected =
+      detectBOM(buffer) ??
+      detectUTF8(buffer, buffer.byteLength < data.byteLength) ??
+      detectByChardet(buffer)
     if (detected) {
       props.setEncoding(detected, "detected")
     }

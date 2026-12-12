@@ -1,14 +1,13 @@
 package fs
 
 import (
-	"cmp"
 	"path"
 	"slices"
 
 	"github.com/OpenListTeam/OpenList/v4/internal/driver"
 	"github.com/OpenListTeam/OpenList/v4/internal/model"
 	"github.com/OpenListTeam/OpenList/v4/internal/op"
-	"github.com/OpenListTeam/OpenList/v4/server/common"
+	"github.com/OpenListTeam/OpenList/v4/pkg/utils"
 	log "github.com/sirupsen/logrus"
 )
 
@@ -31,6 +30,7 @@ func applyFolderSizes(storage driver.Driver, user *model.User, parent string, ob
 	for _, obj := range virtualFiles {
 		nestedMounts[obj.GetName()] = struct{}{}
 	}
+	canShow := folderSizeVisibility(user, metas)
 	hasSizes := false
 	for i, obj := range objs {
 		if !obj.IsDir() || obj.GetPath() == "" {
@@ -40,40 +40,53 @@ func applyFolderSizes(storage driver.Driver, user *model.User, parent string, ob
 			continue
 		}
 		size, ok := lookup(obj.GetPath())
-		if ok && canShowFolderSize(user, path.Join(parent, obj.GetName()), metas) {
+		if ok && canShow(path.Join(parent, obj.GetName())) {
 			objs[i] = &model.ObjFolderSize{Obj: obj, Size: size}
 			hasSizes = true
 		}
 	}
 	cfg := storage.GetStorage()
 	if hasSizes && cfg.OrderBy == "size" {
-		slices.SortStableFunc(objs, func(a, b model.Obj) int {
-			if cfg.OrderDirection == "desc" {
-				a, b = b, a
-			}
-			return cmp.Compare(a.GetSize(), b.GetSize())
-		})
+		model.SortFiles(objs, cfg.OrderBy, cfg.OrderDirection)
 		model.ExtractFolder(objs, cfg.ExtractFolder)
 	}
 }
 
-// Aggregates include every object under a prefix. Withhold them if the
-// subtree may contain objects hidden from this user.
-func canShowFolderSize(user *model.User, folder string, metas []model.Meta) bool {
+// A restricted item makes every ancestor's aggregate private. The value in
+// blocked records whether the restriction also applies to every descendant.
+func folderSizeVisibility(user *model.User, metas []model.Meta) func(string) bool {
+	blocked := make(map[string]bool)
 	for _, meta := range metas {
-		descendant := common.MetaCoversPath(folder, meta.Path, true)
-		if len(meta.ReadUsers) != 0 && !slices.Contains(meta.ReadUsers, user.ID) &&
-			(descendant || common.MetaCoversPath(meta.Path, folder, meta.ReadUsersSub)) {
-			return false
+		read := len(meta.ReadUsers) != 0 && !slices.Contains(meta.ReadUsers, user.ID)
+		password := meta.Password != "" && !user.CanAccessWithoutPassword()
+		hide := meta.Hide != "" && !user.CanSeeHides()
+		if !read && !password && !hide {
+			continue
 		}
-		if meta.Password != "" && !user.CanAccessWithoutPassword() &&
-			(descendant || common.MetaCoversPath(meta.Path, folder, meta.PSub)) {
-			return false
-		}
-		if meta.Hide != "" && !user.CanSeeHides() &&
-			(descendant || common.MetaCoversPath(meta.Path, folder, meta.HSub)) {
-			return false
+		p := utils.FoldPath(utils.FixAndCleanPath(meta.Path))
+		blocked[p] = blocked[p] || (read && meta.ReadUsersSub) || (password && meta.PSub) || (hide && meta.HSub)
+		for p != "/" {
+			p = path.Dir(p)
+			if _, seen := blocked[p]; seen {
+				break
+			}
+			blocked[p] = false
 		}
 	}
-	return true
+	return func(folder string) bool {
+		if len(blocked) == 0 {
+			return true
+		}
+		p := utils.FoldPath(utils.FixAndCleanPath(folder))
+		if _, found := blocked[p]; found {
+			return false
+		}
+		for p != "/" {
+			p = path.Dir(p)
+			if blocked[p] {
+				return false
+			}
+		}
+		return true
+	}
 }

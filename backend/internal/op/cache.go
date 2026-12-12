@@ -2,6 +2,7 @@ package op
 
 import (
 	stdpath "path"
+	"slices"
 	"sync"
 	"time"
 
@@ -45,7 +46,14 @@ func (cm *CacheManager) DeleteDirectoryTree(storage driver.Driver, dirPath strin
 }
 func (cm *CacheManager) deleteDirectoryTree(key string) {
 	if dirCache, exists := cm.dirCache.Pop(key); exists {
-		for _, obj := range dirCache.objs {
+		// In-flight operations may still hold the evicted entry.
+		dirCache.mu.RLock()
+		objs := dirCache.objs
+		if dirCache.dirtyFlags != 0 {
+			objs = slices.Clone(objs)
+		}
+		dirCache.mu.RUnlock()
+		for _, obj := range objs {
 			if obj.IsDir() {
 				cm.deleteDirectoryTree(stdpath.Join(key, obj.GetName()))
 			} else {
@@ -154,25 +162,27 @@ func (cm *CacheManager) ClearAll() {
 }
 
 type directoryCache struct {
-	objs   []model.Obj
-	sorted []model.Obj
-	mu     sync.RWMutex
-
+	mu         sync.RWMutex
+	objs       []model.Obj
 	dirtyFlags uint8
 }
 
 const (
-	dirtyRemove uint8 = 1 << iota // 对象删除：刷新 sorted 副本，但不需要 full sort/extract
-	dirtyUpdate                   // 对象更新：需要执行 full sort + extract
+	dirtyRemove uint8 = 1 << iota // Removing an entry preserves the sorted order.
+	dirtyUpdate                   // Insertions and replacements require sorting.
 )
 
 func newDirectoryCache(objs []model.Obj) *directoryCache {
-	sorted := make([]model.Obj, len(objs))
-	copy(sorted, objs)
-	return &directoryCache{
-		objs:   objs,
-		sorted: sorted,
+	return &directoryCache{objs: objs}
+}
+
+// A clean slice is shared with readers, including the initial List and its
+// hooks. Copy on the first write, then batch edits until the next publication.
+func (dc *directoryCache) beginEdit(flag uint8) {
+	if dc.dirtyFlags == 0 {
+		dc.objs = slices.Clone(dc.objs)
 	}
+	dc.dirtyFlags |= flag
 }
 
 func (dc *directoryCache) RemoveObject(name string) {
@@ -180,8 +190,8 @@ func (dc *directoryCache) RemoveObject(name string) {
 	defer dc.mu.Unlock()
 	for i, obj := range dc.objs {
 		if obj.GetName() == name {
-			dc.objs = append(dc.objs[:i], dc.objs[i+1:]...)
-			dc.dirtyFlags |= dirtyRemove
+			dc.beginEdit(dirtyRemove)
+			dc.objs = slices.Delete(dc.objs, i, i+1)
 			break
 		}
 	}
@@ -193,11 +203,14 @@ func (dc *directoryCache) UpdateObject(oldName string, newObj model.Obj) {
 	if oldName != "" {
 		for i, obj := range dc.objs {
 			if obj.GetName() == oldName {
+				dc.beginEdit(dirtyUpdate)
 				dc.objs[i] = newObj
-				dc.dirtyFlags |= dirtyUpdate
 				return
 			}
 		}
+	}
+	if dc.dirtyFlags == 0 {
+		dc.objs = slices.Clip(dc.objs) // force append to allocate its own slice
 	}
 	dc.objs = append(dc.objs, newObj)
 	dc.dirtyFlags |= dirtyUpdate
@@ -206,23 +219,21 @@ func (dc *directoryCache) UpdateObject(oldName string, newObj model.Obj) {
 func (dc *directoryCache) GetSortedObjects(meta driver.Meta) []model.Obj {
 	dc.mu.RLock()
 	if dc.dirtyFlags == 0 {
+		objs := dc.objs
 		dc.mu.RUnlock()
-		return dc.sorted
+		return objs
 	}
 	dc.mu.RUnlock()
 	dc.mu.Lock()
 	defer dc.mu.Unlock()
 
-	sorted := make([]model.Obj, len(dc.objs))
-	copy(sorted, dc.objs)
-	dc.sorted = sorted
 	if dc.dirtyFlags&dirtyUpdate != 0 {
 		storage := meta.GetStorage()
 		if meta.Config().LocalSort {
-			model.SortFiles(sorted, storage.OrderBy, storage.OrderDirection)
+			model.SortFiles(dc.objs, storage.OrderBy, storage.OrderDirection)
 		}
-		model.ExtractFolder(sorted, storage.ExtractFolder)
+		model.ExtractFolder(dc.objs, storage.ExtractFolder)
 	}
 	dc.dirtyFlags = 0
-	return sorted
+	return dc.objs
 }
