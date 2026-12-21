@@ -17,6 +17,7 @@ import {
 import { createMemo, createSignal, For, onCleanup, Show } from "solid-js"
 import { useFetch, usePath, useRouter, useT } from "~/hooks"
 import {
+  clearChangedHistory,
   hasSelectableTargets,
   objStore,
   selectedObjs,
@@ -48,6 +49,7 @@ export const BatchRename = () => {
   const [sources, setSources] = createSignal<StoreObj[]>([])
   const [sourceNames, setSourceNames] = createSignal<string[]>([])
   const [directory, setDirectory] = createSignal("")
+  const [conflict, setConflict] = createSignal("")
   const permitted = () =>
     !isShare() &&
     !!objStore.write &&
@@ -116,6 +118,7 @@ export const BatchRename = () => {
   onCleanup(() => bus.off("tool", handler))
   const submit = () => {
     if (optionError() || !contextValid() || loading()) return
+    setConflict("")
     setMatchNames(generateFileRenames(sources(), options()))
     editor.onClose()
     preview.onOpen()
@@ -124,21 +127,30 @@ export const BatchRename = () => {
     // Recheck the real directory, eligibility, permissions and generated payload.
     const result = validation()
     if (loading() || !contextValid() || !result.canSubmit) return
-    const resp = await ok(directory(), result.changes)
+    const dir = directory()
+    const resp = await ok(dir, result.changes)
+    if (resp.code === 409) {
+      setConflict(resp.message)
+      return
+    }
     handleRespWithNotifySuccess(resp, () => {
+      clearChangedHistory(
+        dir,
+        result.changes.flatMap((item) => [item.src_name, item.new_name]),
+      )
       setMatchNames([])
       setSources([])
       setSrcName("")
       setNewName("")
       setPaddingZeros("")
       setType("1")
-      refresh()
+      if (pathname() === dir) void refresh()
       editor.onClose()
       preview.onClose()
     })
   }
   const enterPreview = (event: KeyboardEvent) => {
-    if (event.key === "Enter" && !event.isComposing) {
+    if (event.key === "Enter" && !event.isComposing && event.keyCode !== 229) {
       event.preventDefault()
       submit()
     }
@@ -165,9 +177,13 @@ export const BatchRename = () => {
         size="md"
       >
         <ModalOverlay />
-        <ModalContent maxW="calc(100vw - 24px)">
+        <ModalContent
+          maxW="calc(100vw - 24px)"
+          maxH="calc(100dvh - 24px)"
+          my="$3"
+        >
           <ModalHeader>{t("home.toolbar.batch_rename")}</ModalHeader>
-          <ModalBody>
+          <ModalBody overflowY="auto">
             <Text mb="$2">
               {uxText(
                 `本次处理 ${sources().length} 个可见的已加载项目。`,
@@ -265,9 +281,13 @@ export const BatchRename = () => {
       </Modal>
       <Modal size="xl" opened={preview.isOpen()} onClose={closePreview}>
         <ModalOverlay />
-        <ModalContent maxW="calc(100vw - 24px)">
+        <ModalContent
+          maxW="calc(100vw - 24px)"
+          maxH="calc(100dvh - 24px)"
+          my="$3"
+        >
           <ModalHeader>{t("home.toolbar.regex_rename_preview")}</ModalHeader>
-          <ModalBody>
+          <ModalBody overflowY="auto">
             <p aria-live="polite">
               {uxText(
                 `${validation().changes.length} 项变更；${validation().unchanged} 项名称不变（跳过）。`,
@@ -325,6 +345,23 @@ export const BatchRename = () => {
             </VStack>
           </ModalBody>
           <ModalFooter gap="$2" flexWrap="wrap">
+            <Show when={conflict()}>
+              <Text
+                w="$full"
+                fontSize="$sm"
+                color="$danger11"
+                role="alert"
+                css={{ overflowWrap: "anywhere" }}
+              >
+                {uxText(
+                  "文件已变动或名称有冲突，本次未改名。请返回修改规则，或刷新目录后重试。",
+                  "A file changed or a name conflicts. No files were renamed. Edit the rule or refresh the folder and try again.",
+                  "檔案已變動或名稱有衝突，本次未改名。請返回修改規則，或重新整理目錄後再試。",
+                )}
+                <br />
+                {conflict()}
+              </Text>
+            </Show>
             <Button
               onClick={closePreview}
               disabled={loading()}

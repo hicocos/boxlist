@@ -1,6 +1,8 @@
 package bootstrap
 
 import (
+	"time"
+
 	"github.com/OpenListTeam/OpenList/v4/internal/conf"
 	"github.com/OpenListTeam/OpenList/v4/internal/db"
 	"github.com/OpenListTeam/OpenList/v4/internal/fs"
@@ -18,6 +20,17 @@ func taskFilterNegative(num int) int64 {
 }
 
 func InitTaskManager() {
+	fs.RemoveTaskManager = tache.NewManager[*fs.RemoveTask](
+		tache.WithWorks(2),
+		tache.WithPersistDebounce(300*time.Millisecond),
+		tache.WithPersistFunction(func() ([]byte, error) {
+			history, err := db.GetTaskDataByType("remove")
+			if err != nil {
+				return nil, err
+			}
+			return []byte(history.PersistData), nil
+		}, db.UpdateTaskDataFunc("remove", true)),
+	)
 	fs.UploadTaskManager = tache.NewManager[*fs.UploadTask](tache.WithWorks(setting.GetInt(conf.TaskUploadThreadsNum, conf.Conf.Tasks.Upload.Workers)), tache.WithMaxRetry(conf.Conf.Tasks.Upload.MaxRetry)) //upload will not support persist
 	op.RegisterSettingChangingCallback(func() {
 		fs.UploadTaskManager.SetWorkersNumActive(taskFilterNegative(setting.GetInt(conf.TaskUploadThreadsNum, conf.Conf.Tasks.Upload.Workers)))

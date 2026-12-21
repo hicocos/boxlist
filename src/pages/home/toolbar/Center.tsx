@@ -17,6 +17,7 @@ import { Download } from "./Download"
 import { Motion, Presence } from "solid-motionone"
 import { useRouter } from "~/hooks"
 import { useReducedMotion } from "~/hooks/useReducedMotion"
+import { canUseSelectionAction } from "./operations"
 
 export const Center = () => {
   const reducedMotion = useReducedMotion()
@@ -70,22 +71,22 @@ export const Center = () => {
                   `已選 ${selectedCount()}`,
                 )}
               </span>
-              <Show when={!isShare() && objStore.write}>
+              <Show when={!isShare()}>
                 <For
                   each={
                     ["rename", "move", "copy", "delete", "decompress"] as const
                   }
                 >
-                  {(name) => {
-                    return userCan(name) ? (
+                  {(name) => (
+                    <Show when={canUseSelectionAction(name)}>
                       <CenterIcon
                         name={name}
                         onClick={() => {
                           bus.emit("tool", name)
                         }}
                       />
-                    ) : null
-                  }}
+                    </Show>
+                  )}
                 </For>
               </Show>
               <Show when={userCan("share") && !isShare()}>

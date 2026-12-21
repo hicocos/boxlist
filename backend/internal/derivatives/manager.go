@@ -131,7 +131,7 @@ func New(database *gorm.DB, root string) (*Manager, error) {
 		}
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	m := &Manager{db: database, root: root, cfg: cfg, ctx: ctx, cancel: cancel, workerLimit: 1, activeClaims: make(map[uint]workerClaim), wake: make(chan struct{}, 4), events: make(chan string, 128), remoteReads: make(chan struct{}, 4)}
+	m := &Manager{db: database, root: root, cfg: cfg, ctx: ctx, cancel: cancel, workerLimit: 1, activeClaims: make(map[uint]workerClaim), wake: make(chan struct{}, 1), events: make(chan string, 128), remoteReads: make(chan struct{}, 4)}
 	if err = database.AutoMigrate(&DerivativeJob{}, &DerivativeItem{}, &DerivativeItemProfile{}, &DerivativeSource{}, &DerivativeArtifact{}, &DerivativeRule{}, &DerivativeS3Target{}, &DerivativeS3Setting{}, &DerivativeRemoteObject{}); err != nil {
 		cancel()
 		return nil, err
@@ -172,8 +172,11 @@ func (m *Manager) Start() {
 			return
 		}
 		hookOnce.Do(func() {
-			op.RegisterFileMutationHook(func(ctx context.Context, id uint, p string) {
-				hookManagers.Range(func(k, v any) bool { _ = k.(*Manager).Mutated(context.WithoutCancel(ctx), id, p); return true })
+			op.RegisterFileMutationHook(func(ctx context.Context, id uint, paths ...string) {
+				hookManagers.Range(func(k, v any) bool {
+					_ = k.(*Manager).Mutated(context.WithoutCancel(ctx), id, paths...)
+					return true
+				})
 			})
 			op.RegisterObjsUpdateHook(func(ctx context.Context, parent string, _ []model.Obj) {
 				if ctx.Value(ownScanKey{}) != nil {
@@ -202,22 +205,18 @@ func (m *Manager) Close() {
 	})
 }
 func (m *Manager) signal() {
-	// Coalesce a full pool's wakeups without blocking control or completion.
-	for n := 0; n < cap(m.wake); n++ {
-		select {
-		case m.wake <- struct{}{}:
-		default:
-			return
-		}
+	// One dispatcher fills all available slots before waiting again.
+	select {
+	case m.wake <- struct{}{}:
+	default:
 	}
 }
 func (m *Manager) Notify(parent string) {
-	if m.ctx.Err() != nil {
+	if !m.cfg.Enabled || m.ctx.Err() != nil {
 		return
 	}
 	select {
 	case m.events <- parent:
-		m.signal()
 	default:
 	}
 }

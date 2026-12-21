@@ -68,14 +68,31 @@ func TestMetaIndexQueriesAndInvalidation(t *testing.T) {
 	if queries != 1 {
 		t.Fatalf("expected one metadata query for all paths, got %d", queries)
 	}
+	if resolve, err := GetMetaResolver(); err != nil || resolve != nil {
+		t.Fatalf("expected an empty search snapshot, got error %v", err)
+	}
 
-	rule := &model.Meta{Path: "a/", Password: "one"}
+	rule := &model.Meta{Path: "a/", Password: "one", ReadUsers: []uint{7}}
 	if err := CreateMeta(rule); err != nil {
 		t.Fatal(err)
 	}
-	before, err := GetNearestMeta("/A/child")
+	resolve, err := GetMetaResolver()
+	if err != nil || resolve == nil {
+		t.Fatalf("missing search snapshot: %v", err)
+	}
+	before, err := resolve("/A/child")
 	if err != nil {
 		t.Fatal(err)
+	}
+	_, children, err := GetChildReadRules("/")
+	if err != nil || !children["A"] {
+		t.Fatalf("read rule not indexed under its parent: %v, %v", children, err)
+	}
+	if below, err := GetRestrictedDescendants("/"); err != nil || len(below) != 1 || below[0].Path != "/a" {
+		t.Fatalf("missing descendant restriction: %v, %v", below, err)
+	}
+	if below, err := GetRestrictedDescendants("/a"); err != nil || len(below) != 0 {
+		t.Fatalf("directory counted as its own descendant: %v, %v", below, err)
 	}
 	rule.Path, rule.Password = "/b", "two"
 	if err := UpdateMeta(rule); err != nil {
@@ -84,14 +101,27 @@ func TestMetaIndexQueriesAndInvalidation(t *testing.T) {
 	if _, err := GetNearestMeta("/a"); err != errs.MetaNotFound {
 		t.Errorf("old path still matched after update, err = %v", err)
 	}
+	if previous, err := resolve("/a/other"); err != nil || previous != before {
+		t.Fatalf("in-progress search changed snapshots: %v, %v", previous, err)
+	}
 	after, err := GetNearestMeta("/B/child")
 	if err != nil || after.Password != "two" || before.Password != "one" {
 		t.Fatalf("updated snapshot = %v, previous = %v, err = %v", after, before, err)
+	}
+	_, updated, err := GetChildReadRules("/")
+	if err != nil || updated["A"] || !updated["B"] || !children["A"] {
+		t.Fatalf("updated read rules = %v, previous = %v, err = %v", updated, children, err)
 	}
 	if err := DeleteMetaById(rule.ID); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := GetNearestMeta("/b"); err != errs.MetaNotFound {
 		t.Errorf("deleted path still matched, err = %v", err)
+	}
+	if _, children, err := GetChildReadRules("/"); err != nil || len(children) != 0 {
+		t.Errorf("deleted rule still indexed: %v, %v", children, err)
+	}
+	if below, err := GetRestrictedDescendants("/"); err != nil || len(below) != 0 {
+		t.Errorf("deleted restriction still indexed: %v, %v", below, err)
 	}
 }

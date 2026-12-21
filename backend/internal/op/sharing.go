@@ -4,8 +4,10 @@ import (
 	"fmt"
 	stdpath "path"
 	"strings"
+	"time"
 
 	"github.com/OpenListTeam/OpenList/v4/internal/db"
+	"github.com/OpenListTeam/OpenList/v4/internal/errs"
 	"github.com/OpenListTeam/OpenList/v4/internal/model"
 	"github.com/OpenListTeam/OpenList/v4/pkg/singleflight"
 	"github.com/OpenListTeam/OpenList/v4/pkg/utils"
@@ -41,6 +43,63 @@ func makeJoined(sdb []model.SharingDB) []model.Sharing {
 
 var sharingCache = cache.NewMemCache(cache.WithShards[*model.Sharing](8))
 var sharingG singleflight.Group[*model.Sharing]
+
+const accessCountDelay = 30 * time.Minute
+
+var visits = cache.NewMemCache[time.Time]()
+var countVisit singleflight.Group[struct{}]
+
+// Each IP consumes one visit per window, across listing, preview and download.
+// The share ID alone records when old visits were invalidated (e.g. ID reuse).
+func alreadyVisited(id, ip string) bool {
+	if ip == "" {
+		return false
+	}
+	start, ok := visits.Get(id + ":" + ip)
+	if !ok {
+		return false
+	}
+	reset, _ := visits.Get(id)
+	return start.After(reset)
+}
+
+func resetVisits(id string) {
+	visits.Set(id, time.Now(), cache.WithEx[time.Time](accessCountDelay))
+}
+
+func SharingValidFor(s *model.Sharing, ip string) bool {
+	return s.ValidFor(s.MaxAccessed > 0 && alreadyVisited(s.ID, ip)) && sharingPathsInScope(s)
+}
+
+// A multi-file share has a synthetic root, so validate its scope even when
+// there is no individual path to unwrap. An admin may have moved the owner.
+func sharingPathsInScope(s *model.Sharing) bool {
+	if s.Creator.IsAdmin() {
+		return true
+	}
+	for _, file := range s.Files {
+		if !utils.IsSubPath(s.Creator.BasePath, file) {
+			return false
+		}
+	}
+	return true
+}
+
+func CountSharingAccess(s *model.Sharing, ip string) error {
+	key := s.ID + ":" + ip
+	_, err, _ := countVisit.Do(key, func() (struct{}, error) {
+		if alreadyVisited(s.ID, ip) {
+			return struct{}{}, nil
+		}
+		start := time.Now()
+		if err := db.IncrementSharingAccess(s.SharingDB); err != nil {
+			return struct{}{}, err
+		}
+		visits.Set(key, start, cache.WithEx[time.Time](accessCountDelay))
+		return struct{}{}, nil
+	})
+	return err
+}
 
 func GetSharingById(id string, refresh ...bool) (*model.Sharing, error) {
 	if !utils.IsBool(refresh...) {
@@ -91,15 +150,8 @@ func GetSharingUnwrapPath(sharing *model.Sharing, path string) (unwrapPath strin
 	if len(sharing.Files) == 0 {
 		return "", errors.New("cannot get actual path of an invalid sharing")
 	}
-	// Re-validate that the shared paths are still within the creator's current
-	// BasePath. This prevents access to files that fell out-of-scope after the
-	// creator's BasePath was changed by an admin.
-	if sharing.Creator != nil && !sharing.Creator.IsAdmin() {
-		for _, f := range sharing.Files {
-			if !utils.IsSubPath(sharing.Creator.BasePath, f) {
-				return "", errors.Errorf("sharing path [%s] is outside the creator's base path", f)
-			}
-		}
+	if sharing.Creator != nil && !sharingPathsInScope(sharing) {
+		return "", errs.InvalidSharing
 	}
 	if len(sharing.Files) == 1 {
 		return stdpath.Join(sharing.Files[0], path), nil
@@ -128,27 +180,39 @@ func CreateSharing(sharing *model.Sharing) (id string, err error) {
 	if err != nil {
 		return "", errors.WithStack(err)
 	}
-	return db.CreateSharing(sharing.SharingDB)
-}
-
-func UpdateSharing(sharing *model.Sharing, skipMarshal ...bool) (err error) {
-	if !utils.IsBool(skipMarshal...) {
-		sharing.CreatorId = sharing.Creator.ID
-		sharing.FilesRaw, err = utils.Json.MarshalToString(utils.MustSliceConvert(sharing.Files, utils.FixAndCleanPath))
-		if err != nil {
-			return errors.WithStack(err)
-		}
+	id, err = db.CreateSharing(sharing.SharingDB)
+	if err == nil {
+		resetVisits(id)
 	}
-	sharingCache.Del(sharing.ID)
-	return db.UpdateSharing(sharing.SharingDB)
+	return id, err
 }
 
-func UpdateSharingId(sharing *model.Sharing, newId string) error {
-	sharingCache.Del(sharing.ID)
-	if err := db.UpdateSharingId(sharing.ID, newId); err != nil {
+func UpdateSharing(oldID string, sharing *model.Sharing) error {
+	sharing.CreatorId = sharing.Creator.ID
+	files, err := utils.Json.MarshalToString(utils.MustSliceConvert(sharing.Files, utils.FixAndCleanPath))
+	if err != nil {
+		return errors.WithStack(err)
+	}
+	sharing.FilesRaw = files
+	if err := db.UpdateSharing(oldID, sharing.SharingDB); err != nil {
 		return err
 	}
-	sharing.ID = newId
+	sharingCache.Del(oldID)
+	if oldID != sharing.ID {
+		resetVisits(oldID)
+	}
+	if oldID != sharing.ID || sharing.Disabled || sharing.Accessed == 0 {
+		resetVisits(sharing.ID)
+	}
+	return nil
+}
+
+func SetSharingDisabled(id string, disabled bool) error {
+	if err := db.SetSharingDisabled(id, disabled); err != nil {
+		return err
+	}
+	sharingCache.Del(id)
+	resetVisits(id)
 	return nil
 }
 

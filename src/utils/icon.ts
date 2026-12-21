@@ -53,17 +53,22 @@ const iconMap: Record<string, IconTypes> = {
   url: FaSolidLink,
   cast: SiAsciinema,
 }
+const extensionIcons = new Map(
+  Object.entries(iconMap).flatMap(([extensions, icon]) =>
+    extensions.split(",").map((extension) => [extension, icon] as const),
+  ),
+)
+
 // Export native glyphs for accurate manager previews and explicit defaults.
 export const getDefaultIconByTypeAndName = (
   type: number,
   name: string,
-  archive = isArchive(name),
+  archive?: boolean,
 ): IconTypes => {
   if (type !== ObjType.FOLDER) {
-    for (const [extensions, icon] of Object.entries(iconMap)) {
-      if (extensions.split(",").includes(ext(name).toLowerCase())) return icon
-    }
-    if (archive) return BsFileEarmarkZipFill
+    const icon = extensionIcons.get(ext(name).toLowerCase())
+    if (icon) return icon
+    if (archive ?? isArchive(name)) return BsFileEarmarkZipFill
   }
   switch (type) {
     case ObjType.FOLDER:
@@ -90,12 +95,13 @@ export const getDefaultIconForTarget = (target: IconTarget): IconTypes =>
       )
 
 export const getIconByTypeAndName = (type: number, name: string): IconTypes => {
-  const native = getDefaultIconByTypeAndName(type, name)
   return (props: IconProps) =>
     createComponent(
       AssetIcon,
       mergeProps(props, {
-        fallback: native,
+        get fallback() {
+          return getDefaultIconByTypeAndName(type, name)
+        },
         get asset() {
           return resolveIconAsset(siteIconConfig(), type, name, isArchive(name))
         },

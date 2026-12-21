@@ -321,13 +321,8 @@ func (h *Handler) handleDelete(w http.ResponseWriter, r *http.Request) (status i
 		}
 		return http.StatusMethodNotAllowed, err
 	}
-	parentPath := path.Dir(reqPath)
-	parentMeta, err := op.GetNearestMeta(parentPath)
-	if err != nil && !errors.Is(errors.Cause(err), errs.MetaNotFound) {
-		return http.StatusInternalServerError, err
-	}
-	if !common.CanWrite(user, parentMeta, parentPath) {
-		return http.StatusForbidden, errs.PermissionDenied
+	if err := common.CheckWritePath(user, reqPath, false); err != nil {
+		return operationError(err)
 	}
 	if err := fs.Remove(ctx, reqPath); err != nil {
 		return http.StatusMethodNotAllowed, err
@@ -381,16 +376,8 @@ func (h *Handler) handlePut(w http.ResponseWriter, r *http.Request) (status int,
 	if setting.GetBool(conf.IgnoreSystemFiles) && utils.IsSystemFile(obj.Name) {
 		return http.StatusForbidden, errs.IgnoredSystemFile
 	}
-	parentPath := path.Dir(reqPath)
-	parentMeta, err := op.GetNearestMeta(parentPath)
-	if err != nil && !errors.Is(errors.Cause(err), errs.MetaNotFound) {
-		return http.StatusInternalServerError, err
-	}
-	if !user.CanWriteContent() && !common.CanWriteContentBypassUserPerms(parentMeta, parentPath) {
-		return http.StatusForbidden, errs.PermissionDenied
-	}
-	if !common.CanWrite(user, parentMeta, parentPath) {
-		return http.StatusForbidden, errs.PermissionDenied
+	if err := common.CheckWritePath(user, reqPath, true); err != nil {
+		return operationError(err)
 	}
 	fi, err := fs.Get(ctx, reqPath, &fs.GetArgs{})
 	exists := err == nil
@@ -472,10 +459,14 @@ func (h *Handler) handleMkcol(w http.ResponseWriter, r *http.Request) (status in
 		return http.StatusUnsupportedMediaType, nil
 	}
 
-	// RFC 4918 9.3.1
-	//405 (Method Not Allowed) - MKCOL can only be executed on an unmapped URL
-	if _, err := fs.Get(ctx, reqPath, &fs.GetArgs{}); err == nil {
-		return http.StatusMethodNotAllowed, err
+	if err := common.CheckWritePath(user, reqPath, true); err != nil {
+		return operationError(err)
+	}
+	// MKCOL requires an unmapped URL and an existing parent.
+	if _, err := fs.Get(ctx, reqPath, &fs.GetArgs{NoLog: true}); err == nil {
+		return http.StatusMethodNotAllowed, nil
+	} else if !errs.IsObjectNotFound(err) {
+		return operationError(err)
 	}
 	// RFC 4918 9.3.1
 	// 409 (Conflict) The server MUST NOT create those intermediate collections automatically.
@@ -485,16 +476,6 @@ func (h *Handler) handleMkcol(w http.ResponseWriter, r *http.Request) (status in
 			return http.StatusConflict, err
 		}
 		return http.StatusMethodNotAllowed, err
-	}
-	parentMeta, err := op.GetNearestMeta(parentPath)
-	if err != nil && !errors.Is(errors.Cause(err), errs.MetaNotFound) {
-		return http.StatusInternalServerError, err
-	}
-	if !user.CanWriteContent() && !common.CanWriteContentBypassUserPerms(parentMeta, parentPath) {
-		return http.StatusForbidden, errs.PermissionDenied
-	}
-	if !common.CanWrite(user, parentMeta, parentPath) {
-		return http.StatusForbidden, errs.PermissionDenied
 	}
 	if err := fs.MakeDir(ctx, reqPath); err != nil {
 		if os.IsNotExist(err) {
@@ -531,10 +512,6 @@ func (h *Handler) handleCopyMove(w http.ResponseWriter, r *http.Request) (status
 	if dst == "" {
 		return http.StatusBadGateway, errInvalidDestination
 	}
-	if dst == src {
-		return http.StatusForbidden, errDestinationEqualsSource
-	}
-
 	ctx := r.Context()
 	user := ctx.Value(conf.UserKey).(*model.User)
 	src, err = user.JoinPath(src)
@@ -546,47 +523,31 @@ func (h *Handler) handleCopyMove(w http.ResponseWriter, r *http.Request) (status
 		return http.StatusForbidden, err
 	}
 
-	if r.Method == "COPY" {
-		// Section 7.5.1 says that a COPY only needs to lock the destination,
-		// not both destination and source. Strictly speaking, this is racy,
-		// even though a COPY doesn't modify the source, if a concurrent
-		// operation modifies the source. However, the litmus test explicitly
-		// checks that COPYing a locked-by-another source is OK.
-		release, status, err := h.confirmLocks(r, "", dst)
-		if err != nil {
-			return status, err
-		}
-		defer release()
-
-		// Section 9.8.3 says that "The COPY method on a collection without a Depth
-		// header must act as if a Depth header with value "infinity" was included".
-		depth := infiniteDepth
-		if hdr := r.Header.Get("Depth"); hdr != "" {
-			depth = parseDepth(hdr)
-			if depth != 0 && depth != infiniteDepth {
-				// Section 9.8.3 says that "A client may submit a Depth header on a
-				// COPY on a collection with a value of "0" or "infinity"."
-				return http.StatusBadRequest, errInvalidDepth
-			}
-		}
-		return copyFiles(ctx, src, dst, r.Header.Get("Overwrite") != "F")
+	if src == dst {
+		return http.StatusForbidden, errDestinationEqualsSource
 	}
-
-	release, status, err := h.confirmLocks(r, src, dst)
+	if utils.IsSubPath(src, dst) || utils.IsSubPath(dst, src) {
+		return http.StatusForbidden, errInvalidDestination
+	}
+	switch r.Header.Get("Overwrite") {
+	case "", "T", "F":
+	default:
+		return http.StatusBadRequest, errInvalidDestination
+	}
+	if depth := r.Header.Get("Depth"); depth != "" && depth != "infinity" && !(r.Method == "COPY" && depth == "0") {
+		return http.StatusBadRequest, errInvalidDepth
+	}
+	// COPY only locks the destination. MOVE needs both resources.
+	lockSrc := src
+	if r.Method == "COPY" {
+		lockSrc = ""
+	}
+	release, status, err := h.confirmLocks(r, lockSrc, dst)
 	if err != nil {
 		return status, err
 	}
 	defer release()
-
-	// Section 9.9.2 says that "The MOVE method on a collection must act as if
-	// a "Depth: infinity" header was used on it. A client must not submit a
-	// Depth header on a MOVE on a collection with any value but "infinity"."
-	if hdr := r.Header.Get("Depth"); hdr != "" {
-		if parseDepth(hdr) != infiniteDepth {
-			return http.StatusBadRequest, errInvalidDepth
-		}
-	}
-	return moveFiles(ctx, src, dst, r.Header.Get("Overwrite") == "T")
+	return transferFiles(r, src, dst)
 }
 
 func (h *Handler) handleLock(w http.ResponseWriter, r *http.Request) (retStatus int, retErr error) {

@@ -355,8 +355,19 @@ func (m *Manager) eventAt(parent string, now time.Time) {
 	if !m.cfg.Enabled || m.ctx.Err() != nil {
 		return
 	}
-	parent, e := canonicalPath(parent)
-	if e != nil {
+	// The dispatcher is the only consumer. Snapshot the queue before
+	// scanning so later notifications can still schedule a follow-up.
+	parents := make(map[string]bool)
+	add := func(p string) {
+		if dir, err := canonicalPath(p); err == nil {
+			parents[dir] = true
+		}
+	}
+	add(parent)
+	for range len(m.events) {
+		add(<-m.events)
+	}
+	if len(parents) == 0 {
 		return
 	}
 	// Persist before attempting submission. An event arriving during a scan waits
@@ -365,13 +376,20 @@ func (m *Manager) eventAt(parent string, now time.Time) {
 	// rebound rules. Release it before scanRuleAt, which rechecks enabled/due.
 	m.gate.Lock()
 	var rules []Rule
-	if e = m.db.Where("enabled = ? AND pause_reason = ?", true, "").Find(&rules).Error; e != nil {
+	if e := m.db.Where("enabled = ? AND pause_reason = ?", true, "").Find(&rules).Error; e != nil {
 		m.gate.Unlock()
 		return
 	}
 	dueRules := make([]uint, 0, len(rules))
 	for _, r := range rules {
-		if (!r.Recursive && r.Path != parent) || !inside(r.Path, parent) || excluded(r.Path, parent, r.Excludes) {
+		matches := false
+		for dir := range parents {
+			if (r.Recursive || r.Path == dir) && inside(r.Path, dir) && !excluded(r.Path, dir, r.Excludes) {
+				matches = true
+				break
+			}
+		}
+		if !matches {
 			continue
 		}
 		// A check already due within a minute also covers this notification. Do
@@ -385,7 +403,7 @@ func (m *Manager) eventAt(parent string, now time.Time) {
 			due = now
 		}
 		if r.NextRun.IsZero() || r.NextRun.After(due) {
-			if e = m.db.Model(&Rule{}).Where("id = ?", r.ID).Update("next_run", due).Error; e != nil {
+			if e := m.db.Model(&Rule{}).Where("id = ?", r.ID).Update("next_run", due).Error; e != nil {
 				continue
 			}
 			r.NextRun = due
@@ -398,5 +416,4 @@ func (m *Manager) eventAt(parent string, now time.Time) {
 	for _, id := range dueRules {
 		_, _ = m.scanRuleAt(m.ctx, id, true, now)
 	}
-	m.signal()
 }

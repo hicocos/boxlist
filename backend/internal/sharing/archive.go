@@ -15,7 +15,7 @@ func archiveMeta(ctx context.Context, sid, path string, args model.SharingArchiv
 	if err != nil {
 		return nil, nil, errors.WithStack(errs.SharingNotFound)
 	}
-	if !sharing.Valid() {
+	if !op.SharingValidFor(sharing, args.VisitorIP) {
 		return sharing, nil, errors.WithStack(errs.InvalidSharing)
 	}
 	if !sharing.Verify(args.Pwd) {
@@ -23,7 +23,7 @@ func archiveMeta(ctx context.Context, sid, path string, args model.SharingArchiv
 	}
 	path = utils.FixAndCleanPath(path)
 	if len(sharing.Files) == 1 || path != "/" {
-		unwrapPath, err := op.GetSharingUnwrapPath(sharing, path)
+		unwrapPath, _, err := ResolvePath(sharing, path)
 		if err != nil {
 			return nil, nil, errors.WithMessage(err, "failed get sharing unwrap path")
 		}
@@ -42,7 +42,7 @@ func archiveList(ctx context.Context, sid, path string, args model.SharingArchiv
 	if err != nil {
 		return nil, nil, errors.WithStack(errs.SharingNotFound)
 	}
-	if !sharing.Valid() {
+	if !op.SharingValidFor(sharing, args.VisitorIP) {
 		return sharing, nil, errors.WithStack(errs.InvalidSharing)
 	}
 	if !sharing.Verify(args.Pwd) {
@@ -50,7 +50,7 @@ func archiveList(ctx context.Context, sid, path string, args model.SharingArchiv
 	}
 	path = utils.FixAndCleanPath(path)
 	if len(sharing.Files) == 1 || path != "/" {
-		unwrapPath, err := op.GetSharingUnwrapPath(sharing, path)
+		unwrapPath, _, err := ResolvePath(sharing, path)
 		if err != nil {
 			return nil, nil, errors.WithMessage(err, "failed get sharing unwrap path")
 		}

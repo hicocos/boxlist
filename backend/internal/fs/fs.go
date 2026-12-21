@@ -26,7 +26,7 @@ type ListArgs struct {
 }
 
 func List(ctx context.Context, path string, args *ListArgs) ([]model.Obj, error) {
-	res, err := list(ctx, path, args)
+	res, err := list(ctx, path, args, nil)
 	if err != nil {
 		if !args.NoLog {
 			log.Errorf("failed list %s: %+v", path, err)

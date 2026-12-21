@@ -38,6 +38,18 @@ func shouldIgnoreSystemFile(filename string) bool {
 	return false
 }
 
+func uploadTargetAvailable(c *gin.Context, target string) bool {
+	obj, ok := lookupTarget(c, target)
+	if !ok {
+		return false
+	}
+	if obj != nil {
+		common.ErrorStrResp(c, "file exists", 403)
+		return false
+	}
+	return true
+}
+
 func FsStream(c *gin.Context) {
 	defer func() {
 		if n, _ := io.ReadFull(c.Request.Body, []byte{0}); n == 1 {
@@ -59,11 +71,8 @@ func FsStream(c *gin.Context) {
 		common.ErrorResp(c, err, 403)
 		return
 	}
-	if !overwrite {
-		if res, _ := fs.Get(c.Request.Context(), path, &fs.GetArgs{NoLog: true}); res != nil {
-			common.ErrorStrResp(c, "file exists", 403)
-			return
-		}
+	if !overwrite && !uploadTargetAvailable(c, path) {
+		return
 	}
 	dir, name := stdpath.Split(path)
 	// Check if system file should be ignored
@@ -148,11 +157,8 @@ func FsForm(c *gin.Context) {
 		common.ErrorResp(c, err, 403)
 		return
 	}
-	if !overwrite {
-		if res, _ := fs.Get(c.Request.Context(), path, &fs.GetArgs{NoLog: true}); res != nil {
-			common.ErrorStrResp(c, "file exists", 403)
-			return
-		}
+	if !overwrite && !uploadTargetAvailable(c, path) {
+		return
 	}
 	storage, err := fs.GetStorage(path, &fs.GetStoragesArgs{})
 	if err != nil {

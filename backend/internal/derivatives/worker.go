@@ -164,23 +164,28 @@ func (m *Manager) loop() {
 			m.schedule()
 			lastSchedule = time.Now()
 		}
-		// Coalesce at most the bounded channel capacity; scan submission is local.
-		for n := 0; n < 128; n++ {
-			select {
-			case parent := <-m.events:
-				m.event(parent)
-			default:
-				n = 128
-			}
+		select {
+		case parent := <-m.events:
+			m.event(parent)
+		default:
 		}
 		if m.cfg.Enabled && m.inRunWindow(time.Now()) && m.dispatch() {
 			continue
 		}
-		select {
-		case <-m.ctx.Done():
-			return
-		case <-m.wake:
-		case <-ticker.C:
+		// A directory notification only needs a rule check. A successful
+		// submission signals the dispatcher, just like a manual job.
+	wait:
+		for {
+			select {
+			case <-m.ctx.Done():
+				return
+			case <-m.wake:
+				break wait
+			case <-ticker.C:
+				break wait
+			case parent := <-m.events:
+				m.event(parent)
+			}
 		}
 	}
 }

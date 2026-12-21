@@ -15,6 +15,8 @@
     "future_required": "Choose a future date and time."
   },
   "id": "ID",
+  "access_hint": "Use 0 for unlimited visits. Requests from the same IP count as one visit for 30 minutes.",
+  "id_taken": "This share ID is already in use. Choose another ID.",
   "id_placeholder": "Custom ID (optional, leave empty for random)",
   "accessed": "Access count",
   "max_accessed": "Maximum access count",

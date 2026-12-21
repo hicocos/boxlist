@@ -75,6 +75,7 @@ export const ModalInput = (props: ModalInputProps) => {
   createEffect(() => {
     if (!props.opened) {
       setValue("")
+      setValidationError("")
     }
   })
 

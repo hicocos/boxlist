@@ -1,0 +1,93 @@
+.remove-history {
+  display: grid;
+  gap: 14px;
+  max-width: 900px;
+  margin: 0 auto;
+  padding: 8px 0 32px;
+  grid-template-columns: minmax(0, 1fr);
+}
+.remove-history > p,
+.remove-task-current,
+.remove-task-meta {
+  color: var(--hope-colors-neutral11);
+  font-size: 13px;
+}
+.remove-history > h2 { margin-top: 12px; }
+.remove-activity,
+.remove-history .remove-task {
+  background: var(--hope-colors-neutral1);
+  border: 1px solid var(--hope-colors-neutral6);
+  color: var(--hope-colors-neutral12);
+  border-radius: 14px;
+  padding: 16px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.remove-activity {
+  position: fixed;
+  bottom: max(16px, env(safe-area-inset-bottom, 0px));
+  left: 50%;
+  transform: translateX(-50%);
+  width: min(430px, calc(100vw - 28px));
+  z-index: calc(var(--hope-zIndices-overlay, 1300) - 2);
+  box-shadow: 0 6px 25px rgb(0 0 0 / 14%);
+  padding: 10px 16px 14px;
+  font-size: 13px;
+}
+.remove-activity[data-selection="true"] { bottom: calc(84px + env(safe-area-inset-bottom, 0px)); }
+.remove-activity > .remove-task-top { min-height: 32px; margin-bottom: 5px; }
+.remove-activity a { color: var(--hope-colors-primary11); font-weight: 600; }
+.remove-activity .remove-task-top button {
+  background: none;
+  color: inherit;
+  padding: 0;
+  border: none;
+  font-size: 20px;
+  line-height: 32px;
+  width: 32px;
+  cursor: pointer;
+}
+.remove-task { font-size: 14px; font-variant-numeric: tabular-nums; }
+.remove-task-top, .remove-task-bottom {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+}
+.remove-task-top strong, .remove-task-bottom > div {
+  min-width: 0;
+  flex: 1;
+}
+.remove-task-top strong, .remove-task-current {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.remove-history .remove-task-top strong { white-space: normal; }
+.remove-task-state { font-weight: 500; color: var(--hope-colors-primary11); }
+.remove-task[data-state="7"] .remove-task-state,
+.remove-task-failed,
+.remove-task [role="alert"] { color: var(--hope-colors-danger11); }
+.remove-task[data-state="2"] .remove-task-state { color: var(--hope-colors-success11); }
+.remove-task-meta, .remove-task-current { margin-top: 4px; }
+.remove-task progress {
+  display: block;
+  width: 100%;
+  height: 7px;
+  margin: 10px 0;
+  border-radius: 5px;
+  overflow: hidden;
+  --bar: var(--hope-colors-primary9);
+  accent-color: var(--bar);
+}
+.remove-task[data-state="2"] progress { --bar: var(--hope-colors-success9); }
+.remove-task[data-state="7"] progress { --bar: var(--hope-colors-danger9); }
+.remove-task progress[value] { appearance: none; background: var(--hope-colors-neutral5); border: 0; }
+.remove-task progress[value]::-webkit-progress-bar { background: var(--hope-colors-neutral5); }
+.remove-task progress[value]::-webkit-progress-value { background: var(--bar); }
+.remove-task progress[value]::-moz-progress-bar { background: var(--bar); }
+.remove-task [role="alert"] { margin-top: 8px; max-height: 6em; overflow-y: auto; }
+
+@media (max-width: 560px) {
+  .remove-activity { bottom: calc(64px + env(safe-area-inset-bottom, 0px)); }
+}

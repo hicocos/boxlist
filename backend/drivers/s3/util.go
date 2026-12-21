@@ -111,7 +111,7 @@ func getPlaceholderName(placeholder string) string {
 	return placeholder
 }
 
-func (d *S3) listV1(dirPath string, args model.ListArgs) ([]model.Obj, error) {
+func (d *S3) listV1(ctx context.Context, dirPath string, args model.ListArgs) ([]model.Obj, error) {
 	prefix := getKey(dirPath, true)
 	log.Debugf("list: %s", prefix)
 	files := make([]model.Obj, 0)
@@ -123,7 +123,7 @@ func (d *S3) listV1(dirPath string, args model.ListArgs) ([]model.Obj, error) {
 			Prefix:    &prefix,
 			Delimiter: aws.String("/"),
 		}
-		listObjectsResult, err := d.client.ListObjects(input)
+		listObjectsResult, err := d.client.ListObjectsWithContext(ctx, input)
 		if err != nil {
 			return nil, err
 		}
@@ -163,7 +163,7 @@ func (d *S3) listV1(dirPath string, args model.ListArgs) ([]model.Obj, error) {
 	return files, nil
 }
 
-func (d *S3) listV2(dirPath string, args model.ListArgs) ([]model.Obj, error) {
+func (d *S3) listV2(ctx context.Context, dirPath string, args model.ListArgs) ([]model.Obj, error) {
 	prefix := getKey(dirPath, true)
 	files := make([]model.Obj, 0)
 	var continuationToken, startAfter *string
@@ -175,7 +175,7 @@ func (d *S3) listV2(dirPath string, args model.ListArgs) ([]model.Obj, error) {
 			Delimiter:         aws.String("/"),
 			StartAfter:        startAfter,
 		}
-		listObjectsResult, err := d.client.ListObjectsV2(input)
+		listObjectsResult, err := d.client.ListObjectsV2WithContext(ctx, input)
 		if err != nil {
 			return nil, err
 		}

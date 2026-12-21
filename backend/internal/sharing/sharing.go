@@ -3,9 +3,45 @@ package sharing
 import (
 	"context"
 
+	"github.com/OpenListTeam/OpenList/v4/internal/errs"
 	"github.com/OpenListTeam/OpenList/v4/internal/model"
+	"github.com/OpenListTeam/OpenList/v4/internal/op"
+	"github.com/OpenListTeam/OpenList/v4/pkg/utils"
+	"github.com/OpenListTeam/OpenList/v4/server/common"
+	"github.com/pkg/errors"
 	log "github.com/sirupsen/logrus"
 )
+
+// A share supplies its own access code. The creator must still be able to
+// read the object under the current base path, read and hidden-file rules.
+func CheckPath(creator *model.User, path string) (*model.Meta, error) {
+	if !creator.IsAdmin() && !utils.IsSubPath(creator.BasePath, path) {
+		return nil, errs.PermissionDenied
+	}
+	meta, err := op.GetNearestMeta(path)
+	if errors.Is(err, errs.MetaNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if !common.CanAccess(creator, meta, path, meta.Password) {
+		return nil, errs.PermissionDenied
+	}
+	return meta, nil
+}
+
+func ResolvePath(s *model.Sharing, path string) (string, *model.Meta, error) {
+	realPath, err := op.GetSharingUnwrapPath(s, path)
+	if err != nil {
+		return "", nil, err
+	}
+	meta, err := CheckPath(s.Creator, realPath)
+	if err != nil {
+		return "", nil, err
+	}
+	return realPath, meta, nil
+}
 
 func List(ctx context.Context, sid, path string, args model.SharingListArgs) (*model.Sharing, []model.Obj, error) {
 	sharing, res, err := list(ctx, sid, path, args)

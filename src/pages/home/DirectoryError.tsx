@@ -19,6 +19,12 @@ export const DirectoryError = (props: {
   const kind = () => props.failure?.kind ?? "other"
   const permission = () => kind() === "permission" || kind() === "password"
   const message = () => {
+    if (kind() === "share-unavailable")
+      return uxText(
+        "此分享已失效或达到访问次数上限，请联系分享者。",
+        "This share is unavailable or has reached its visit limit. Contact the person who shared it.",
+        "此分享已失效或達到存取次數上限，請聯絡分享者。",
+      )
     if (kind() === "missing")
       return uxText(
         "这个目录已不存在或已移动。",

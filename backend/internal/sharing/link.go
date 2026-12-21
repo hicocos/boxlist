@@ -17,7 +17,7 @@ func link(ctx context.Context, sid, path string, args *LinkArgs) (*model.Sharing
 	if err != nil {
 		return nil, nil, nil, errors.WithStack(errs.SharingNotFound)
 	}
-	if !sharing.Valid() {
+	if !op.SharingValidFor(sharing, args.VisitorIP) {
 		return sharing, nil, nil, errors.WithStack(errs.InvalidSharing)
 	}
 	if !sharing.Verify(args.Pwd) {
@@ -25,7 +25,7 @@ func link(ctx context.Context, sid, path string, args *LinkArgs) (*model.Sharing
 	}
 	path = utils.FixAndCleanPath(path)
 	if len(sharing.Files) == 1 || path != "/" {
-		unwrapPath, err := op.GetSharingUnwrapPath(sharing, path)
+		unwrapPath, _, err := ResolvePath(sharing, path)
 		if err != nil {
 			return nil, nil, nil, errors.WithMessage(err, "failed get sharing unwrap path")
 		}

@@ -8,8 +8,8 @@ export enum OrderBy {
 }
 
 export enum OrderDirection {
-  Asc = "ASC",
-  Desc = "DESC",
+  Asc = "asc",
+  Desc = "desc",
   None = "",
 }
 

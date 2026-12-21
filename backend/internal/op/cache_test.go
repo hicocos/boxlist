@@ -77,6 +77,62 @@ func TestDirectoryCacheEqualSizes(t *testing.T) {
 	}
 }
 
+func TestDirectoryCacheLookupsWhileEditing(t *testing.T) {
+	storage := sortedStorage{orderBy: "name"}
+	initial := []model.Obj{
+		&model.Object{Name: "a"},
+		&model.Object{Name: "b"},
+		&model.Object{Name: "c"},
+	}
+	cache := newDirectoryCache(initial)
+	for range 16 {
+		if got := cache.getObject(storage, "b"); got != initial[1] {
+			t.Fatalf("cached lookup: %v", got)
+		}
+	}
+	cache.RemoveObject("a")
+	cache.RemoveObject("a")
+	cache.UpdateObject("b", &model.Object{Name: "z"})
+	cache.UpdateObject("", &model.Object{Name: "a"})
+	cache.UpdateObject("missing", &model.Object{Name: "b"})
+	cache.RemoveObject("c")
+	for _, name := range []string{"a", "b", "z"} {
+		if got := cache.getObject(storage, name); got == nil || got.GetName() != name {
+			t.Errorf("lookup %q after mutation: %v", name, got)
+		}
+	}
+	if cache.getObject(storage, "c") != nil || cache.getObject(storage, "Z") != nil {
+		t.Fatal("returned a removed or differently cased entry")
+	}
+	if got := listingNames(cache.GetSortedObjects(storage)); !slices.Equal(got, []string{"a", "b", "z"}) {
+		t.Fatalf("published listing: %v", got)
+	}
+	if got := listingNames(initial); !slices.Equal(got, []string{"a", "b", "c"}) {
+		t.Fatalf("modified an older snapshot: %v", got)
+	}
+	if got := cache.getObject(storage, "z"); got == nil || got.GetName() != "z" {
+		t.Fatalf("stale position after sorting: %v", got)
+	}
+}
+
+func TestDirectoryCacheDuplicateNames(t *testing.T) {
+	storage := sortedStorage{orderBy: "size"}
+	first := &model.Object{Name: "same", Size: 5}
+	cache := newDirectoryCache([]model.Obj{first})
+	for range 16 {
+		cache.getObject(storage, "same")
+	}
+	smaller := &model.Object{Name: "same", Size: 2}
+	cache.UpdateObject("", smaller)
+	if got := cache.getObject(storage, "same"); got != smaller {
+		t.Fatalf("expected the first match in sorted order, got %v", got)
+	}
+	cache.RemoveObject("same")
+	if got := cache.getObject(storage, "same"); got != first {
+		t.Fatalf("lost the remaining entry: %v", got)
+	}
+}
+
 func TestDirectoryCacheConcurrentReaders(t *testing.T) {
 	storage := sortedStorage{orderBy: "name"}
 	cache := newDirectoryCache([]model.Obj{&model.Object{Name: "file"}})
@@ -86,6 +142,10 @@ func TestDirectoryCacheConcurrentReaders(t *testing.T) {
 			for n := range 300 {
 				if i == 0 {
 					cache.UpdateObject("file", &model.Object{Name: "file", Size: int64(n)})
+				}
+				if obj := cache.getObject(storage, "file"); obj == nil || obj.GetName() != "file" {
+					t.Errorf("unexpected lookup %v", obj)
+					return
 				}
 				got := cache.GetSortedObjects(storage)
 				if len(got) != 1 || got[0].GetName() != "file" {

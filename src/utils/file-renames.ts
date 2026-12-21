@@ -1,4 +1,4 @@
-import { splitFileName } from "./file-names"
+import { invalidFileName, splitFileName } from "./file-names"
 
 export interface FileRename {
   src_name: string
@@ -89,7 +89,7 @@ export function generateFileRenames(
         .padStart(sequence.length, "0")
     } else {
       if (!obj.name.includes(source)) return []
-      next = obj.name.replace(source, replacement)
+      next = obj.name.replace(source, () => replacement)
     }
     return [{ src_name: obj.name, new_name: next }]
   })
@@ -114,12 +114,7 @@ export function validateFileRenames(
     const errors: RenameError[] = []
     const unchanged = item.src_name === item.new_name
     if (!item.new_name.trim()) errors.push("empty")
-    if (
-      item.new_name === "." ||
-      item.new_name === ".." ||
-      /[\/\\?<>*:|"\u0000-\u001f\u007f]/u.test(item.new_name)
-    )
-      errors.push("invalid")
+    if (invalidFileName(item.new_name)) errors.push("invalid")
     if ((counts.get(key(item.new_name)) ?? 0) > 1) errors.push("duplicate")
     if (!existing.get(key(item.src_name))?.has(item.src_name))
       errors.push("missing")

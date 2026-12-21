@@ -3,6 +3,7 @@ import { Center } from "./Center"
 import { Right } from "./Right"
 import { Copy, Move } from "./CopyMove"
 import { Delete } from "./Delete"
+import { RemoveActivity } from "./RemoveActivity"
 import { Rename } from "./Rename"
 import { NewFile } from "./NewFile"
 import { Mkdir } from "./Mkdir"
@@ -45,12 +46,12 @@ export const Modal = () => {
             <RecursiveMove />
             <RemoveEmptyDirectory />
             <BatchRename />
+            <PackageDownloadModal />
           </>
         )}
       </Show>
       <GenerateDerivatives />
       <OfflineDownloadEnhanced />
-      <PackageDownloadModal />
       <ModalWrapper name="upload" title="home.toolbar.upload">
         <Upload />
       </ModalWrapper>
@@ -64,6 +65,7 @@ export const Toolbar = () => {
     <Portal>
       <Right />
       <Center />
+      <RemoveActivity />
       <Modal />
       <BackTop />
     </Portal>

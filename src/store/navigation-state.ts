@@ -93,12 +93,27 @@ export class BoundedHistory<T> {
 }
 
 export type DirectoryErrorKind =
-  "missing" | "permission" | "password" | "network" | "other"
+  | "missing"
+  | "permission"
+  | "password"
+  | "network"
+  | "share-unavailable"
+  | "other"
 export const classifyDirectoryError = (
   message = "",
   code?: number,
 ): DirectoryErrorKind => {
-  if (/password|密码|密碼/i.test(message) && code === 403) return "password"
+  if (
+    /password|wrong share code|密码|密碼|分享码|分享碼/i.test(message) &&
+    code === 403
+  )
+    return "password"
+  if (
+    /the share (does not exist|has expired or is no longer valid)/i.test(
+      message,
+    )
+  )
+    return "share-unavailable"
   if (
     code === 401 ||
     code === 403 ||

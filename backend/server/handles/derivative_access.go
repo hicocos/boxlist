@@ -150,7 +150,7 @@ func derivativeGrant(user *model.User, meta *model.Meta, share *model.Sharing, n
 	return hex.EncodeToString(derivativeMAC(b))
 }
 
-func freshDerivativeShare(id string) (*model.Sharing, error) {
+func freshDerivativeShare(id, ip string) (*model.Sharing, error) {
 	s, err := db.GetSharingById(id)
 	if err != nil {
 		return nil, errors.New("share unavailable")
@@ -164,7 +164,7 @@ func freshDerivativeShare(id string) (*model.Sharing, error) {
 		return nil, errors.New("share unavailable")
 	}
 	share := &model.Sharing{SharingDB: s, Creator: u, Files: files}
-	if !share.Valid() {
+	if !op.SharingValidFor(share, ip) {
 		return nil, errors.New("share unavailable")
 	}
 	for _, f := range files {
@@ -184,12 +184,12 @@ func derivativeShareContains(s *model.Sharing, name string) bool {
 	return false
 }
 
-func derivativeAccessAllowed(user *model.User, meta *model.Meta, share *model.Sharing, name, password string, granted bool) bool {
+func derivativeAccessAllowed(c *gin.Context, user *model.User, meta *model.Meta, share *model.Sharing, name, password string, granted bool) bool {
 	if user == nil || user.Disabled {
 		return false
 	}
 	if share != nil {
-		if !share.Valid() || !derivativeShareContains(share, name) {
+		if !op.SharingValidFor(share, c.ClientIP()) || !derivativeShareContains(share, name) {
 			return false
 		}
 	} else if !user.IsAdmin() && !derivativeWithin(user.BasePath, name) {
@@ -248,7 +248,7 @@ func derivativeViewsForArtifacts(c *gin.Context, artifacts map[string]map[string
 	var user *model.User
 	var err error
 	if share != nil {
-		share, err = freshDerivativeShare(share.ID)
+		share, err = freshDerivativeShare(share.ID, c.ClientIP())
 		if err != nil || !share.Verify(password) {
 			return result
 		}
@@ -297,7 +297,7 @@ func derivativeViewsForArtifacts(c *gin.Context, artifacts map[string]map[string
 				continue
 			}
 			meta, err := derivativeNearestMeta(metas, artifact.Path)
-			if err != nil || !derivativeAccessAllowed(user, meta, share, artifact.Path, password, false) {
+			if err != nil || !derivativeAccessAllowed(c, user, meta, share, artifact.Path, password, false) {
 				continue
 			}
 			ticket := derivativeTicket{ID: artifact.ID, Profile: profile, User: user.ID, Session: session, Native: nativeSession, Grant: derivativeGrant(user, meta, share, artifact.Path), Expires: expires.Unix()}
@@ -409,7 +409,7 @@ func ReadDerivative(c *gin.Context) {
 	}
 	var share *model.Sharing
 	if ticket.Share != "" {
-		share, err = freshDerivativeShare(ticket.Share)
+		share, err = freshDerivativeShare(ticket.Share, c.ClientIP())
 		if err != nil || share.CreatorId != user.ID {
 			deny(403)
 			return
@@ -421,7 +421,7 @@ func ReadDerivative(c *gin.Context) {
 		return
 	}
 	meta, err := derivativeNearestMeta(metas, artifact.Path)
-	if err != nil || !hmac.Equal([]byte(ticket.Grant), []byte(derivativeGrant(user, meta, share, artifact.Path))) || !derivativeAccessAllowed(user, meta, share, artifact.Path, "", true) {
+	if err != nil || !hmac.Equal([]byte(ticket.Grant), []byte(derivativeGrant(user, meta, share, artifact.Path))) || !derivativeAccessAllowed(c, user, meta, share, artifact.Path, "", true) {
 		deny(403)
 		return
 	}
@@ -482,7 +482,7 @@ func DerivativeStatus(c *gin.Context) {
 	var err error
 	if strings.HasPrefix(req.Path, "/@s/") {
 		sid, rest, _ := strings.Cut(strings.TrimPrefix(req.Path, "/@s/"), "/")
-		share, err = freshDerivativeShare(sid)
+		share, err = freshDerivativeShare(sid, c.ClientIP())
 		if err != nil || !share.Verify(req.Password) {
 			common.ErrorStrResp(c, "Share access denied", 403)
 			return
@@ -520,7 +520,7 @@ func DerivativeStatus(c *gin.Context) {
 		}
 	}
 	meta, err := derivativeNearestMeta(metas, parent)
-	if err != nil || !derivativeAccessAllowed(user, meta, share, parent, req.Password, false) {
+	if err != nil || !derivativeAccessAllowed(c, user, meta, share, parent, req.Password, false) {
 		common.ErrorStrResp(c, "Access denied", 403)
 		return
 	}
@@ -532,7 +532,7 @@ func DerivativeStatus(c *gin.Context) {
 		}
 		full := path.Join(parent, name)
 		fileMeta, metaErr := derivativeNearestMeta(metas, full)
-		if metaErr != nil || !derivativeAccessAllowed(user, fileMeta, share, full, req.Password, false) {
+		if metaErr != nil || !derivativeAccessAllowed(c, user, fileMeta, share, full, req.Password, false) {
 			common.ErrorStrResp(c, "Access denied", 403)
 			return
 		}

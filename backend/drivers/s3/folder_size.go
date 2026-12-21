@@ -43,7 +43,7 @@ func (d *S3) loadFolderSizeCache() *folderSizeCache {
 	root := utils.FixAndCleanPath(d.GetRootPath())
 	placeholder := getPlaceholderName(d.Placeholder)
 	identity := fmt.Sprintf("%q/%q/%q/%q/%q/%q/%q", d.Endpoint, d.Region, d.Bucket, root, placeholder, d.AccessKeyID, d.ListObjectVersion)
-	scanner := folderSizeScanner{
+	scanner := objectScanner{
 		client: d.getClient(ClientTypeNormal, aws.NewConfig().WithMaxRetries(0)),
 		bucket: d.Bucket, prefix: getKey(root, true),
 		placeholder: placeholder, v2: d.ListObjectVersion == "v2",

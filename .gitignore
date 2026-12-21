@@ -43,11 +43,22 @@ dist/
 # Local acceptance scripts, harnesses, screenshots and generated samples
 /tests/
 **/*_test.go
+!backend/drivers/local/list_linux_test.go
+!backend/drivers/s3/remove_batch_test.go
+!backend/internal/archive/zip/zip_test.go
+!backend/internal/db/search_filtered_test.go
 !backend/internal/derivatives/index_test.go
 !backend/internal/fs/folder_size_test.go
+!backend/internal/op/archive_test.go
 !backend/internal/op/cache_test.go
 !backend/internal/op/meta_test.go
+!backend/internal/op/sharing_test.go
+!backend/server/handles/fsbatch_test.go
 !backend/server/handles/fsread_test.go
+!backend/server/handles/remove_test.go
+!backend/server/handles/sharing_test.go
+!backend/server/handles/task_test.go
+!backend/server/static/compression_test.go
 **/testdata/
 **/.r2-smoke/
 **/*_smoke.py

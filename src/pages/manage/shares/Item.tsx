@@ -105,6 +105,8 @@ const Item = (props: ItemProps) => {
         <Match when={props.type === Type.Number}>
           <Input
             type="number"
+            min={0}
+            step={1}
             id={props.name}
             readOnly={props.readonly}
             value={props.value as number}
@@ -112,7 +114,7 @@ const Item = (props: ItemProps) => {
             placeholder={props.placeholder}
             onInput={
               props.type === Type.Number
-                ? (e) => props.onChange?.(parseInt(e.currentTarget.value))
+                ? (e) => props.onChange?.(Number(e.currentTarget.value))
                 : undefined
             }
           />

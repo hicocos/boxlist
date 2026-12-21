@@ -1,176 +1,145 @@
-import "~/utils/zip-stream.js"
+import axios from "axios"
 import streamSaver from "streamsaver"
-import { getLinkByDirAndObj, useRouter, useT } from "~/hooks"
-import { fsList, joinBase, pathBase, pathJoin } from "~/utils"
-import { password, selectedObjs as _selectedObjs } from "~/store"
-import { createSignal, For, Show } from "solid-js"
+import { createSignal, onCleanup, onMount, Show } from "solid-js"
 import {
   Button,
-  Heading,
   ModalBody,
   ModalFooter,
+  Progress,
+  ProgressIndicator,
   Text,
   VStack,
 } from "@hope-ui/solid"
-import { Obj } from "~/types"
+import { collectDownloads, useRouter, useT } from "~/hooks"
+import { getFileSize, joinBase, pathBase } from "~/utils"
+import { writeZip } from "~/utils/zip-stream"
+import type { Obj } from "~/types"
 
 streamSaver.mitm = joinBase("streamer", "mitm.html")
-const trimSlash = (str: string) => {
-  return str.replace(/^\/+|\/+$/g, "")
-}
 
-let totalSize = 0
-interface File {
-  path: string
-  url: string
-}
-
-const PackageDownload = (props: { onClose: () => void }) => {
+const PackageDownload = (props: { selection: Obj[]; onClose: () => void }) => {
   const t = useT()
-  const [cur, setCur] = createSignal(t("home.package_download.initializing"))
-  // 0: init
-  // 1: error
-  // 2: fetching structure
-  // 3: fetching files
-  // 4: success
-  const [status, setStatus] = createSignal(0)
   const { pathname, isShare } = useRouter()
-  const selectedObjs = _selectedObjs()
-  // if (!selectedObjs.length) {
-  //   notify.warning(t("home.toolbar.no_selected"));
-  // }
-  const fetchFolderStructure = async (
-    pre: string,
-    obj: Obj,
-  ): Promise<File[] | string> => {
-    if (!obj.is_dir) {
-      totalSize += obj.size
-      return [
-        {
-          path: pathJoin(pre, obj.name),
-          url: getLinkByDirAndObj(
-            pathJoin(pathname(), pre),
-            obj,
-            "direct",
-            isShare(),
-            true,
-          ),
-        },
-      ]
-    } else {
-      const resp = await fsList(pathJoin(pathname(), pre, obj.name), password())
-      if (resp.code !== 200) {
-        return resp.message
-      }
-      const res: File[] = []
-      for (const _obj of resp.data.content ?? []) {
-        const _res = await fetchFolderStructure(pathJoin(pre, obj.name), _obj)
-        if (typeof _res === "string") {
-          return _res
-        } else {
-          res.push(..._res)
-        }
-      }
-      return res
-    }
+  const [status, setStatus] = createSignal("fetching_struct")
+  const [detail, setDetail] = createSignal("")
+  const [bytes, setBytes] = createSignal(0)
+  const [total, setTotal] = createSignal(0)
+  const [current, setCurrent] = createSignal(0)
+  const [count, setCount] = createSignal(0)
+  const running = () => ["fetching_struct", "downloading"].includes(status())
+  const scan = axios.CancelToken.source()
+  const controller = new AbortController()
+  const { signal } = controller
+  const cancel = () => {
+    scan.cancel()
+    controller.abort()
   }
-  const [fetchings, setFetchings] = createSignal<string[]>([])
-  const run = async () => {
-    let saveName = pathBase(pathname())
-    if (selectedObjs.length === 1) {
-      saveName = selectedObjs[0].name
-    }
-    if (!saveName) {
-      saveName = t("manage.sidemenu.home")
-    }
-    let fileStream = streamSaver.createWriteStream(`${saveName}.zip`, {
-      size: totalSize,
-    })
-    setCur(t("home.package_download.fetching_struct"))
-    setStatus(2)
-    const downFiles: File[] = []
-    for (const obj of selectedObjs) {
-      const res = await fetchFolderStructure("", obj)
-      if (typeof res === "string") {
-        setCur(`${t("home.package_download.fetching_struct_failed")}: ${res}`)
-        setStatus(1)
-        return res
-      } else {
-        downFiles.push(...res)
-      }
-    }
-    setCur(t("home.package_download.downloading"))
-    setStatus(3)
-    let fileArr = downFiles.values()
-    let readableZipStream = new (window as any).ZIP({
-      pull(ctrl: any) {
-        const it = fileArr.next()
-        if (it.done) {
-          ctrl.close()
-        } else {
-          let name = trimSlash(it.value.path)
-          if (selectedObjs.length === 1) {
-            name = name.replace(`${saveName}/`, "")
-          }
-          const url = it.value.url
-          // console.log(name, url);
-          return fetch(url).then((res) => {
-            if (!res.ok) {
-              throw new Error(
-                `Failed to fetch ${name}: ${res.status} ${res.statusText}`,
-              )
-            }
-            setFetchings((prev) => [...prev, name])
-            ctrl.enqueue({
-              name,
-              stream: res.body,
-            })
-          })
-        }
-      },
-    })
-    if (window.WritableStream && readableZipStream.pipeTo) {
-      return readableZipStream
-        .pipeTo(fileStream)
-        .then(() => {
-          setCur(`${t("home.package_download.success")}`)
-          setStatus(4)
-        })
-        .catch((err: any) => {
-          setCur(`${t("home.package_download.failed")}: ${err}`)
-          setStatus(1)
-        })
-    }
-  }
-  run()
+  onCleanup(cancel)
 
+  onMount(async () => {
+    const selected = props.selection
+    const single = selected.length === 1
+    const dir = pathname()
+    const saveName =
+      (single ? selected[0].name : pathBase(dir)) || t("manage.sidemenu.home")
+    try {
+      const entries = await collectDownloads(
+        selected,
+        dir,
+        isShare(),
+        scan.token,
+        setDetail,
+      )
+      signal.throwIfAborted()
+      // A single folder already names the archive. Keep its entry if empty.
+      if (single && selected[0].is_dir && entries.length > 1) {
+        entries.shift()
+        for (const entry of entries)
+          entry.name = entry.name.slice(saveName.length + 1)
+      }
+      const files = entries.filter((entry) => !entry.directory)
+      setCount(files.length)
+      setTotal(files.reduce((sum, entry) => sum + Math.max(0, entry.size), 0))
+      setStatus("downloading")
+      let written = 0
+      let lastUpdate = 0
+      await writeZip(
+        entries,
+        streamSaver.createWriteStream(`${saveName}.zip`),
+        async (entry) => {
+          setCurrent((n) => n + 1)
+          setDetail(entry.name)
+          const res = await fetch(entry.url, { signal })
+          if (!res.ok || !res.body) {
+            await res.body?.cancel()
+            throw new Error(`${entry.name} · ${res.status} ${res.statusText}`)
+          }
+          return res.body
+        },
+        signal,
+        (length) => {
+          written += length
+          const now = performance.now()
+          if (now - lastUpdate > 150) {
+            setBytes(written)
+            lastUpdate = now
+          }
+        },
+      )
+      setDetail(`${saveName}.zip`)
+      setStatus("success")
+    } catch (error) {
+      if (signal.aborted) return
+      setStatus(
+        status() === "fetching_struct" ? "fetching_struct_failed" : "failed",
+      )
+      setDetail(error instanceof Error ? error.message : String(error))
+    }
+  })
   return (
     <>
       <ModalBody>
-        <VStack w="$full" alignItems="start" spacing="$2">
-          <Heading>
-            {t(`home.package_download.current_status`)}: {cur()}
-          </Heading>
-          <For each={fetchings()}>
-            {(name) => (
-              <Text
-                css={{
-                  wordBreak: "break-all",
-                }}
+        <VStack w="$full" alignItems="stretch" spacing="$2">
+          <Text role="status" fontWeight="$semibold">
+            {t("home.package_download." + status())}
+          </Text>
+          <Show when={status() === "downloading" && count() > 0}>
+            <Show when={total() > 0}>
+              <Progress
+                aria-label={t("tasks.attr.progress")}
+                rounded="$full"
+                size="sm"
+                value={Math.min(100, (bytes() / total()) * 100)}
               >
-                Fetching: {name}
-              </Text>
-            )}
-          </For>
+                <ProgressIndicator color="$info8" />
+              </Progress>
+            </Show>
+            <Text size="sm">
+              {current()} / {count()} · {bytes() ? getFileSize(bytes()) : "0B"}
+              {total() > 0 ? " / " + getFileSize(total()) : ""}
+            </Text>
+          </Show>
+          <Text
+            size="sm"
+            maxH="30vh"
+            overflowY="auto"
+            css={{ overflowWrap: "anywhere" }}
+          >
+            {detail()}
+          </Text>
         </VStack>
       </ModalBody>
-      <Show when={[1, 4].includes(status())}>
-        <ModalFooter>
-          <Button colorScheme="info" onClick={props.onClose}>
-            {t("global.close")}
-          </Button>
-        </ModalFooter>
-      </Show>
+      <ModalFooter>
+        <Button
+          colorScheme={running() ? "neutral" : "info"}
+          onClick={() => {
+            if (running()) cancel()
+            props.onClose()
+          }}
+        >
+          {t(running() ? "global.cancel" : "global.close")}
+        </Button>
+      </ModalFooter>
     </>
   )
 }

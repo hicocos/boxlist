@@ -1,4 +1,4 @@
-import { objStore, selectedObjs, State, me } from "~/store"
+import { objStore, selectedObjs, State, me, password } from "~/store"
 import { Obj, ArchiveObj } from "~/types"
 import {
   base_path,
@@ -9,7 +9,6 @@ import {
   standardizePath,
 } from "~/utils"
 import { useRouter, useUtil } from "."
-import { cookieStorage } from "@solid-primitives/storage"
 
 type URLType = "preview" | "direct" | "proxy"
 
@@ -20,7 +19,17 @@ export const getLinkByDirAndObj = (
   type: URLType = "direct",
   isShare: boolean,
   encodeAll?: boolean,
+  sharePassword = isShare ? password() : "",
 ) => {
+  const { inner_path, archive, pass } = obj as ArchiveObj
+  if (archive) {
+    // Archive metadata chooses the extraction endpoint for this storage or share.
+    const url = new URL(archive.raw_url, location.href)
+    if (obj.sign) url.searchParams.set("sign", obj.sign)
+    url.searchParams.set("inner", `${inner_path}/${obj.name}`)
+    if (pass) url.searchParams.set("pass", pass)
+    return url.href
+  }
   if (type !== "preview")
     dir = isShare
       ? dir.substring(3) /* remove /@s */
@@ -36,30 +45,12 @@ export const getLinkByDirAndObj = (
     if (!api.startsWith(location.origin + base_path))
       host = location.origin + base_path
   }
-  const { inner_path, archive, pass: archive_pass } = obj as ArchiveObj
-  if (archive) {
-    prefix = "/ae"
-    path = `${dir}/${archive.name}`
-    path = encodePath(path, encodeAll)
-  }
-  let QP = () => {
-    QP = () => "&"
-    return "?"
-  }
-  let ans = `${host}${prefix}${path}`
+  const ans = `${host}${prefix}${path}`
   if (type !== "preview" && !isShare && obj.sign) {
-    ans += `${QP()}sign=${obj.sign}`
+    return `${ans}?sign=${obj.sign}`
   }
-  if (type !== "preview" && isShare) {
-    const pwd = cookieStorage.getItem("browser-password") || ""
-    if (pwd) {
-      ans += `${QP()}pwd=${pwd}`
-    }
-  }
-  if (archive) {
-    let inner = `${inner_path}/${obj.name}`
-    ans += `${QP()}inner=${encodePath(inner, encodeAll)}${archive_pass ? `&pass=${encodeURIComponent(archive_pass)}` : ""}`
-  }
+  if (type !== "preview" && isShare && sharePassword)
+    return `${ans}?pwd=${encodeURIComponent(sharePassword)}`
   return ans
 }
 
@@ -72,7 +63,7 @@ export const useLink = () => {
       dir = pathDir(pathname())
       if (isShare() && dir === "/@s") {
         dir = pathname()
-        obj = { ...obj, name: "" }
+        if (!(obj as ArchiveObj).archive) obj = { ...obj, name: "" }
       }
     } else {
       dir = pathname()

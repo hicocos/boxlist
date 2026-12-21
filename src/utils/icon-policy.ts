@@ -289,7 +289,7 @@ export const iconUploadFileError = (file: {
     return "每张图标大小须在 1 字节至 5 MB 之间。"
   return ""
 }
-const knownTargets = new Set(ICON_TARGETS.map((target) => target.id))
+const knownTargets = new Map(ICON_TARGETS.map((target) => [target.id, target]))
 const extensionTargets = new Map(
   ICON_TARGETS.flatMap((target) =>
     (target.extensions ?? []).map(
@@ -385,9 +385,7 @@ export const iconCategory = (
   archive = false,
 ): string => {
   if (type === 1) return "folder"
-  const target = ICON_TARGETS.find(
-    (item) => item.id === iconTargetId(type, name),
-  )
+  const target = knownTargets.get(iconTargetId(type, name))
   // ISO has its own native disc icon and is not an archive fallback.
   if (target?.group === "archive" || (archive && target?.id !== "ext:iso"))
     return "archive"
@@ -413,7 +411,7 @@ export const resolveIconAsset = (
     return selected === DEFAULT_ICON ? undefined : selected
   }
   // A special native format remains native unless explicitly customized.
-  const format = ICON_TARGETS.find((item) => item.id === target)
+  const format = knownTargets.get(target)
   if (
     format &&
     (format.group === "office" ||

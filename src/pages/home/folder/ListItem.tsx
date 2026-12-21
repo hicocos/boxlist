@@ -1,16 +1,15 @@
 import {
-  Icon,
   Progress,
   ProgressIndicator,
   ProgressLabel,
 } from "@hope-ui/solid"
 import { useContextMenu } from "solid-contextmenu"
 import { type Accessor, Show } from "solid-js"
+import { Dynamic } from "solid-js/web"
 import { LinkWithBase } from "~/components"
 import { usePath, useRouter } from "~/hooks"
 import {
   checkboxOpen,
-  getMainColor,
   getSettingBool,
   getFilenameOverflow,
   OrderBy,
@@ -27,7 +26,7 @@ import {
   nearlyFull,
 } from "~/utils"
 import { getIconByObj } from "~/utils/icon"
-import { ItemCheckbox, useSelectWithMouse, useFolderVisibility } from "./helper"
+import { useSelectWithMouse, useFolderVisibility } from "./helper"
 import { FileName } from "./FileName"
 import { uxText } from "~/utils/ux"
 
@@ -85,27 +84,24 @@ export const useListItem = (
         >
           <div class="name-box">
             <Show when={checkboxOpen()}>
-              <ItemCheckbox
-                on:mousedown={(e: MouseEvent) => {
-                  e.stopPropagation()
-                }}
-                on:click={(e: MouseEvent) => {
-                  e.stopPropagation()
-                }}
-                aria-label={`${uxText("选择", "Select", "選取")}: ${obj.name}`}
-                checked={!!obj.selected}
-                onChange={(e: any) => {
-                  selectObj(obj, e.target.checked)
-                }}
-              />
+              <label
+                class="file-checkbox"
+                on:mousedown={(e) => e.stopPropagation()}
+                on:click={(e) => e.stopPropagation()}
+              >
+                <input
+                  type="checkbox"
+                  aria-label={`${uxText("选择", "Select", "選取")}: ${obj.name}`}
+                  checked={!!obj.selected}
+                  onChange={(e) => selectObj(obj, e.currentTarget.checked)}
+                />
+                <span aria-hidden="true" />
+              </label>
             </Show>
-            <Icon
+            <Dynamic
+              component={getIconByObj(obj)}
               class="icon"
-              boxSize="$6"
-              color={getMainColor()}
-              as={getIconByObj(obj)}
-              mr="$1"
-              cursor={obj.type !== ObjType.IMAGE ? "inherit" : "pointer"}
+              style={{ cursor: obj.type === ObjType.IMAGE ? "pointer" : "inherit" }}
               on:click={(e: MouseEvent) => {
                 if (obj.type !== ObjType.IMAGE) return
                 if (e.ctrlKey || e.metaKey || e.shiftKey) return

@@ -20,10 +20,36 @@ import {
 import { isMobile } from "~/utils/compatibility"
 import { ObjType, StoreObj } from "~/types"
 import { useRouter } from "~/hooks"
-import { pathJoin } from "~/utils"
+import { bus, pathJoin } from "~/utils"
 import { nativeLinkClick } from "~/utils/file-selection"
 
 let selectedCache: StoreObj[] | null = null
+
+export function useDismissContextMenu() {
+  const { hideAll } = useContextMenu()
+  const dismiss = () => {
+    const menu = document.querySelector(".solid-contextmenu")
+    if (!menu) return
+    // solid-contextmenu installs its enter listener after two frames. Closing
+    // earlier lets that listener restore the menu at the end of the exit.
+    if (menu.classList.contains("s-enter")) {
+      requestAnimationFrame(() =>
+        requestAnimationFrame(() => {
+          if (menu.isConnected) hideAll()
+        }),
+      )
+    } else hideAll()
+  }
+  const onKeyDown = (event: KeyboardEvent) => {
+    if (event.key === "Escape") dismiss()
+  }
+  bus.on("tool", dismiss)
+  document.addEventListener("keydown", onKeyDown, true)
+  onCleanup(() => {
+    bus.off("tool", dismiss)
+    document.removeEventListener("keydown", onKeyDown, true)
+  })
+}
 
 /** Stateful /g and /y hide patterns must not alternate as rows are rendered. */
 export function useFolderVisibility() {

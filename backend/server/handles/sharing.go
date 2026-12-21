@@ -1,7 +1,8 @@
 package handles
 
 import (
-	"fmt"
+	"io"
+	neturl "net/url"
 	stdpath "path"
 	"regexp"
 	"strings"
@@ -16,10 +17,33 @@ import (
 	"github.com/OpenListTeam/OpenList/v4/internal/sharing"
 	"github.com/OpenListTeam/OpenList/v4/pkg/utils"
 	"github.com/OpenListTeam/OpenList/v4/server/common"
-	"github.com/OpenListTeam/go-cache"
 	"github.com/gin-gonic/gin"
 	"github.com/pkg/errors"
 )
+
+func sharingURL(c *gin.Context, s *model.Sharing, endpoint, path string, query neturl.Values) string {
+	url := common.GetApiUrl(c) + endpoint + utils.EncodePath("/"+s.ID+"/"+strings.TrimLeft(path, "/"), true)
+	if s.Pwd != "" {
+		query.Set("pwd", s.Pwd)
+	}
+	if len(query) > 0 {
+		url += "?" + query.Encode()
+	}
+	return url
+}
+
+// Keep third-party thumbnails intact. Local thumbnails must go through the
+// share's current permissions, code and visit limit just like the full file.
+func sharingThumbnail(c *gin.Context, s *model.Sharing, path string, obj model.Obj, single bool) string {
+	thumb, _ := model.GetThumb(obj)
+	if thumb == "" || !strings.HasPrefix(thumb, common.GetApiUrl(c)+"/d/") {
+		return thumb
+	}
+	if !single {
+		path = stdpath.Join(path, obj.GetName())
+	}
+	return sharingURL(c, s, "/sd", path, neturl.Values{"type": {"thumb"}})
+}
 
 func SharingGet(c *gin.Context, req *FsGetReq) {
 	sid, path, _ := strings.Cut(strings.TrimPrefix(req.Path, "/"), "/")
@@ -28,8 +52,9 @@ func SharingGet(c *gin.Context, req *FsGetReq) {
 		return
 	}
 	s, obj, err := sharing.Get(c.Request.Context(), sid, path, model.SharingListArgs{
-		Refresh: false,
-		Pwd:     req.Password,
+		Refresh:   false,
+		Pwd:       req.Password,
+		VisitorIP: c.ClientIP(),
 	})
 	if dealError(c, err) {
 		return
@@ -42,16 +67,14 @@ func SharingGet(c *gin.Context, req *FsGetReq) {
 		common.SuccessResp(c, audioMetadataFor(c, realPath, obj))
 		return
 	}
-	_ = countAccess(c.ClientIP(), s)
+	if dealError(c, op.CountSharingAccess(s, c.ClientIP())) {
+		return
+	}
 	url := ""
 	if !obj.IsDir() {
-		fakePath := fmt.Sprintf("/%s/%s", sid, path)
-		url = fmt.Sprintf("%s/sd%s", common.GetApiUrl(c), utils.EncodePath(fakePath, true))
-		if s.Pwd != "" {
-			url += "?pwd=" + s.Pwd
-		}
+		url = sharingURL(c, s, "/sd", path, neturl.Values{})
 	}
-	thumb, _ := model.GetThumb(obj)
+	thumb := sharingThumbnail(c, s, path, obj, true)
 	views := sharingDerivativeViews(c, s, path, []model.Obj{obj}, req.Password, true)
 	common.SuccessResp(c, FsGetResp{
 		ObjResp: ObjResp{
@@ -82,17 +105,20 @@ func SharingList(c *gin.Context, req *ListReq) {
 		return
 	}
 	s, objs, err := sharing.List(c.Request.Context(), sid, path, model.SharingListArgs{
-		Refresh: req.Refresh,
-		Pwd:     req.Password,
+		Refresh:   req.Refresh,
+		Pwd:       req.Password,
+		VisitorIP: c.ClientIP(),
 	})
 	if dealError(c, err) {
 		return
 	}
-	_ = countAccess(c.ClientIP(), s)
+	if dealError(c, op.CountSharingAccess(s, c.ClientIP())) {
+		return
+	}
 	total, objs := pagination(objs, &req.PageReq)
 	views := sharingDerivativeViews(c, s, path, objs, req.Password, false)
 	content := utils.MustSliceConvert(objs, func(obj model.Obj) ObjResp {
-		thumb, _ := model.GetThumb(obj)
+		thumb := sharingThumbnail(c, s, path, obj, false)
 		return ObjResp{
 			Name:        obj.GetName(),
 			Size:        obj.GetSize(),
@@ -143,17 +169,16 @@ func SharingArchiveMeta(c *gin.Context, req *ArchiveMetaReq) {
 			ArchiveArgs: archiveArgs,
 			Refresh:     req.Refresh,
 		},
-		Pwd: req.Password,
+		Pwd:       req.Password,
+		VisitorIP: c.ClientIP(),
 	})
 	if dealError(c, err) {
 		return
 	}
-	_ = countAccess(c.ClientIP(), s)
-	fakePath := fmt.Sprintf("/%s/%s", sid, path)
-	url := fmt.Sprintf("%s/sad%s", common.GetApiUrl(c), utils.EncodePath(fakePath, true))
-	if s.Pwd != "" {
-		url += "?pwd=" + s.Pwd
+	if dealError(c, op.CountSharingAccess(s, c.ClientIP())) {
+		return
 	}
+	url := sharingURL(c, s, "/sad", path, neturl.Values{})
 	common.SuccessResp(c, ArchiveMetaResp{
 		Comment:     ret.GetComment(),
 		IsEncrypted: ret.IsEncrypted(),
@@ -189,12 +214,15 @@ func SharingArchiveList(c *gin.Context, req *ArchiveListReq) {
 			ArchiveInnerArgs: innerArgs,
 			Refresh:          req.Refresh,
 		},
-		Pwd: req.Password,
+		Pwd:       req.Password,
+		VisitorIP: c.ClientIP(),
 	})
 	if dealError(c, err) {
 		return
 	}
-	_ = countAccess(c.ClientIP(), s)
+	if dealError(c, op.CountSharingAccess(s, c.ClientIP())) {
+		return
+	}
 	total, objs := pagination(objs, &req.PageReq)
 	ret, _ := utils.SliceConvert(objs, func(src model.Obj) (ObjResp, error) {
 		return toObjsRespWithoutSignAndThumb(src), nil
@@ -212,7 +240,7 @@ func SharingDown(c *gin.Context) {
 	pwd := c.Query("pwd")
 	s, err := op.GetSharingById(sid)
 	if err == nil {
-		if !s.Valid() {
+		if !op.SharingValidFor(s, c.ClientIP()) {
 			err = errs.InvalidSharing
 		} else if !s.Verify(pwd) {
 			err = errs.WrongShareCode
@@ -223,9 +251,8 @@ func SharingDown(c *gin.Context) {
 	if dealErrorPage(c, err) {
 		return
 	}
-	unwrapPath, err := op.GetSharingUnwrapPath(s, path)
-	if err != nil {
-		common.ErrorPage(c, errors.New("failed get sharing unwrap path"), 500)
+	unwrapPath, _, err := sharing.ResolvePath(s, path)
+	if dealErrorPage(c, err) {
 		return
 	}
 	storage, actualPath, err := op.GetStorageAndActualPath(unwrapPath)
@@ -235,8 +262,9 @@ func SharingDown(c *gin.Context) {
 	if setting.GetBool(conf.ShareForceProxy) || common.ShouldProxy(storage, stdpath.Base(actualPath)) {
 		if _, ok := c.GetQuery("d"); !ok {
 			if url := common.GenerateDownProxyURL(storage.GetStorage(), unwrapPath); url != "" {
-				c.Redirect(302, url)
-				_ = countAccess(c.ClientIP(), s)
+				if allowSharingDownload(c, s, nil) {
+					c.Redirect(302, url)
+				}
 				return
 			}
 		}
@@ -248,8 +276,9 @@ func SharingDown(c *gin.Context) {
 			common.ErrorPage(c, errors.WithMessage(err, "failed get sharing link"), 500)
 			return
 		}
-		_ = countAccess(c.ClientIP(), s)
-		proxy(c, link, obj, storage.GetStorage().ProxyRange)
+		if allowSharingDownload(c, s, link) {
+			proxy(c, link, obj, storage.GetStorage().ProxyRange)
+		}
 	} else {
 		link, _, err := op.Link(c.Request.Context(), storage, actualPath, model.LinkArgs{
 			IP:       c.ClientIP(),
@@ -261,8 +290,9 @@ func SharingDown(c *gin.Context) {
 			common.ErrorPage(c, errors.WithMessage(err, "failed get sharing link"), 500)
 			return
 		}
-		_ = countAccess(c.ClientIP(), s)
-		redirect(c, link)
+		if allowSharingDownload(c, s, link) {
+			redirect(c, link)
+		}
 	}
 }
 
@@ -279,7 +309,7 @@ func SharingArchiveExtract(c *gin.Context) {
 	archivePass := c.Query("pass")
 	s, err := op.GetSharingById(sid)
 	if err == nil {
-		if !s.Valid() {
+		if !op.SharingValidFor(s, c.ClientIP()) {
 			err = errs.InvalidSharing
 		} else if !s.Verify(pwd) {
 			err = errs.WrongShareCode
@@ -290,9 +320,8 @@ func SharingArchiveExtract(c *gin.Context) {
 	if dealErrorPage(c, err) {
 		return
 	}
-	unwrapPath, err := op.GetSharingUnwrapPath(s, path)
-	if err != nil {
-		common.ErrorPage(c, errors.New("failed get sharing unwrap path"), 500)
+	unwrapPath, _, err := sharing.ResolvePath(s, path)
+	if dealErrorPage(c, err) {
 		return
 	}
 	storage, actualPath, err := op.GetStorageAndActualPath(unwrapPath)
@@ -315,14 +344,18 @@ func SharingArchiveExtract(c *gin.Context) {
 			if dealErrorPage(c, err) {
 				return
 			}
-			proxy(c, link, obj, storage.GetStorage().ProxyRange)
+			if allowSharingDownload(c, s, link) {
+				proxy(c, link, obj, storage.GetStorage().ProxyRange)
+			}
 		} else {
 			args.Redirect = true
 			link, _, err := op.DriverExtract(c.Request.Context(), storage, actualPath, args)
 			if dealErrorPage(c, err) {
 				return
 			}
-			redirect(c, link)
+			if allowSharingDownload(c, s, link) {
+				redirect(c, link)
+			}
 		}
 	} else {
 		rc, size, err := op.InternalExtract(c.Request.Context(), storage, actualPath, args)
@@ -330,8 +363,23 @@ func SharingArchiveExtract(c *gin.Context) {
 			return
 		}
 		fileName := stdpath.Base(innerPath)
-		proxyInternalExtract(c, rc, size, fileName)
+		if allowSharingDownload(c, s, rc) {
+			proxyInternalExtract(c, rc, size, fileName)
+		}
 	}
+}
+
+// Only charge a successful lookup. If another visitor claimed the last
+// visit in the meantime, close the resource before sending any bytes.
+func allowSharingDownload(c *gin.Context, s *model.Sharing, resource io.Closer) bool {
+	if err := op.CountSharingAccess(s, c.ClientIP()); err != nil {
+		if resource != nil {
+			_ = resource.Close()
+		}
+		dealErrorPage(c, err)
+		return false
+	}
+	return true
 }
 
 func dealError(c *gin.Context, err error) bool {
@@ -341,7 +389,7 @@ func dealError(c *gin.Context, err error) bool {
 		common.ErrorStrResp(c, "the share does not exist", 500)
 	} else if errors.Is(err, errs.InvalidSharing) {
 		common.ErrorStrResp(c, "the share has expired or is no longer valid", 500)
-	} else if errors.Is(err, errs.WrongShareCode) {
+	} else if errors.Is(err, errs.WrongShareCode) || errors.Is(err, errs.PermissionDenied) {
 		common.ErrorResp(c, err, 403)
 	} else if errors.Is(err, errs.WrongArchivePassword) {
 		common.ErrorResp(c, err, 202)
@@ -358,7 +406,7 @@ func dealErrorPage(c *gin.Context, err error) bool {
 		common.ErrorPage(c, errors.New("the share does not exist"), 500)
 	} else if errors.Is(err, errs.InvalidSharing) {
 		common.ErrorPage(c, errors.New("the share has expired or is no longer valid"), 500)
-	} else if errors.Is(err, errs.WrongShareCode) {
+	} else if errors.Is(err, errs.WrongShareCode) || errors.Is(err, errs.PermissionDenied) {
 		common.ErrorPage(c, err, 403)
 	} else if errors.Is(err, errs.WrongArchivePassword) {
 		common.ErrorPage(c, err, 202)
@@ -450,126 +498,91 @@ func validateSharingID(id string) error {
 }
 
 func UpdateSharing(c *gin.Context) {
+	saveSharing(c, true)
+}
+
+func CreateSharing(c *gin.Context) {
+	saveSharing(c, false)
+}
+
+func saveSharing(c *gin.Context, update bool) {
 	var req UpdateSharingReq
 	if err := c.ShouldBind(&req); err != nil {
 		common.ErrorResp(c, err, 400)
 		return
 	}
-	if len(req.Files) == 0 || (len(req.Files) == 1 && req.Files[0] == "") {
+	if len(req.Files) == 0 {
 		common.ErrorStrResp(c, "must add at least 1 object", 400)
 		return
 	}
-	var user *model.User
-	var err error
-	reqUser := c.Request.Context().Value(conf.UserKey).(*model.User)
-	if reqUser.IsAdmin() && req.CreatorName != "" {
-		user, err = op.GetUserByName(req.CreatorName)
+	if req.MaxAccessed < 0 || req.Accessed < 0 {
+		common.ErrorStrResp(c, "visit counts must be non-negative", 400)
+		return
+	}
+	req.OrderDirection = strings.ToLower(req.OrderDirection)
+	if req.Expires != nil && req.Expires.IsZero() {
+		req.Expires = nil
+	}
+	user := c.Request.Context().Value(conf.UserKey).(*model.User)
+	creator := user
+	id := req.ID
+	if update {
+		s, err := op.GetSharingById(req.ID)
+		if err != nil || (!user.IsAdmin() && s.CreatorId != user.ID) {
+			common.ErrorStrResp(c, "sharing not found", 404)
+			return
+		}
+		creator = s.Creator
+		if req.NewID != "" {
+			id = req.NewID
+		}
+	}
+	// An administrator restoring backed-up shares supplies their original creator and ID.
+	asCreator := user.IsAdmin() && req.CreatorName != ""
+	if asCreator {
+		var err error
+		creator, err = op.GetUserByName(req.CreatorName)
 		if err != nil {
 			common.ErrorStrResp(c, "no such a user", 400)
 			return
 		}
-	} else {
-		user = reqUser
-		if !user.CanShare() {
+	}
+	if !asCreator && !user.CanShare() {
+		common.ErrorStrResp(c, "permission denied", 403)
+		return
+	}
+	if id != "" && (!update || id != req.ID) {
+		if !user.CanCustomizeShareID() && !(asCreator && !update) {
 			common.ErrorStrResp(c, "permission denied", 403)
 			return
 		}
-	}
-	for i, s := range req.Files {
-		s = utils.FixAndCleanPath(s)
-		req.Files[i] = s
-		if !reqUser.IsAdmin() && !utils.IsSubPath(user.BasePath, s) {
-			common.ErrorStrResp(c, fmt.Sprintf("permission denied to share path [%s]", s), 500)
-			return
-		}
-	}
-	s, err := op.GetSharingById(req.ID)
-	if err != nil || (!reqUser.IsAdmin() && s.CreatorId != user.ID) {
-		common.ErrorStrResp(c, "sharing not found", 404)
-		return
-	}
-	if reqUser.IsAdmin() && req.CreatorName == "" {
-		user = s.Creator
-	}
-	s.Files = req.Files
-	s.Expires = req.Expires
-	s.Pwd = req.Pwd
-	s.Accessed = req.Accessed
-	s.MaxAccessed = req.MaxAccessed
-	s.Disabled = req.Disabled
-	s.Sort = req.Sort
-	s.Header = req.Header
-	s.Readme = req.Readme
-	s.Remark = req.Remark
-	s.Creator = user
-	if req.NewID != "" && req.NewID != req.ID {
-		if !reqUser.CanCustomizeShareID() {
-			common.ErrorStrResp(c, "permission denied", 403)
-			return
-		}
-		if err = validateSharingID(req.NewID); err != nil {
-			common.ErrorResp(c, err, 400)
-			return
-		}
-		if err = op.UpdateSharingId(s, req.NewID); err != nil {
-			common.ErrorResp(c, err, 500)
-			return
-		}
-	}
-	if err = op.UpdateSharing(s); err != nil {
-		common.ErrorResp(c, err, 500)
-	} else {
-		common.SuccessResp(c, SharingResp{
-			Sharing:     s,
-			CreatorName: s.Creator.Username,
-			CreatorRole: s.Creator.Role,
-		})
-	}
-}
-
-func CreateSharing(c *gin.Context) {
-	var req UpdateSharingReq
-	var err error
-	if err = c.ShouldBind(&req); err != nil {
-		common.ErrorResp(c, err, 400)
-		return
-	}
-	if len(req.Files) == 0 || (len(req.Files) == 1 && req.Files[0] == "") {
-		common.ErrorStrResp(c, "must add at least 1 object", 400)
-		return
-	}
-	if req.ID != "" {
-		if err = validateSharingID(req.ID); err != nil {
+		if err := validateSharingID(id); err != nil {
 			common.ErrorResp(c, err, 400)
 			return
 		}
 	}
-	var user *model.User
-	reqUser := c.Request.Context().Value(conf.UserKey).(*model.User)
-	if reqUser.IsAdmin() && req.CreatorName != "" {
-		user, err = op.GetUserByName(req.CreatorName)
-		if err != nil {
-			common.ErrorStrResp(c, "no such a user", 400)
+	// Files from different directories appear side by side under one name.
+	names := make(map[string]bool, len(req.Files))
+	for i, file := range req.Files {
+		if strings.TrimSpace(file) == "" || strings.ContainsRune(file, 0) {
+			common.ErrorStrResp(c, "invalid share path", 400)
 			return
 		}
-	} else {
-		user = reqUser
-		if !user.CanShare() || (!user.CanCustomizeShareID() && req.ID != "") {
-			common.ErrorStrResp(c, "permission denied", 403)
+		file = utils.FixAndCleanPath(file)
+		name := stdpath.Base(file)
+		if len(req.Files) > 1 && (file == "/" || names[name]) {
+			common.ErrorStrResp(c, "shared items must have distinct names and cannot include the root", 400)
 			return
 		}
-	}
-	for i, s := range req.Files {
-		s = utils.FixAndCleanPath(s)
-		req.Files[i] = s
-		if !reqUser.IsAdmin() && !utils.IsSubPath(user.BasePath, s) {
-			common.ErrorStrResp(c, fmt.Sprintf("permission denied to share path [%s]", s), 500)
+		if _, err := sharing.CheckPath(creator, file); dealError(c, err) {
 			return
 		}
+		names[name] = true
+		req.Files[i] = file
 	}
 	s := &model.Sharing{
 		SharingDB: &model.SharingDB{
-			ID:          req.ID,
+			ID:          id,
 			Expires:     req.Expires,
 			Pwd:         req.Pwd,
 			Accessed:    req.Accessed,
@@ -581,19 +594,27 @@ func CreateSharing(c *gin.Context) {
 			Header:      req.Header,
 		},
 		Files:   req.Files,
-		Creator: user,
+		Creator: creator,
 	}
-	var id string
-	if id, err = op.CreateSharing(s); err != nil {
-		common.ErrorResp(c, err, 500)
+	var err error
+	if update {
+		err = op.UpdateSharing(req.ID, s)
 	} else {
-		s.ID = id
-		common.SuccessResp(c, SharingResp{
-			Sharing:     s,
-			CreatorName: s.Creator.Username,
-			CreatorRole: s.Creator.Role,
-		})
+		s.ID, err = op.CreateSharing(s)
 	}
+	if errors.Is(err, errs.SharingIDTaken) {
+		common.ErrorResp(c, err, 409)
+		return
+	}
+	if err != nil {
+		common.ErrorResp(c, err, 500)
+		return
+	}
+	common.SuccessResp(c, SharingResp{
+		Sharing:     s,
+		CreatorName: creator.Username,
+		CreatorRole: creator.Role,
+	})
 }
 
 func DeleteSharing(c *gin.Context) {
@@ -620,27 +641,10 @@ func SetEnableSharing(disable bool) func(ctx *gin.Context) {
 			common.ErrorStrResp(c, "sharing not found", 404)
 			return
 		}
-		s.Disabled = disable
-		if err = op.UpdateSharing(s, true); err != nil {
+		if err = op.SetSharingDisabled(sid, disable); err != nil {
 			common.ErrorResp(c, err, 500)
 		} else {
 			common.SuccessResp(c)
 		}
 	}
-}
-
-var (
-	AccessCache      = cache.NewMemCache[interface{}]()
-	AccessCountDelay = 30 * time.Minute
-)
-
-func countAccess(ip string, s *model.Sharing) error {
-	key := fmt.Sprintf("%s:%s", s.ID, ip)
-	_, ok := AccessCache.Get(key)
-	if !ok {
-		AccessCache.Set(key, struct{}{}, cache.WithEx[interface{}](AccessCountDelay))
-		s.Accessed += 1
-		return op.UpdateSharing(s, true)
-	}
-	return nil
 }

@@ -32,8 +32,8 @@ type ArchiveDownloadTask struct {
 }
 
 func (t *ArchiveDownloadTask) GetName() string {
-	return fmt.Sprintf("decompress [%s](%s)[%s] to [%s](%s) with password <%s>", t.SrcStorageMp, t.SrcActualPath,
-		t.InnerPath, t.DstStorageMp, t.DstActualPath, t.Password)
+	return fmt.Sprintf("decompress [%s](%s)[%s] to [%s](%s)", t.SrcStorageMp, t.SrcActualPath,
+		t.InnerPath, t.DstStorageMp, t.DstActualPath)
 }
 
 func (t *ArchiveDownloadTask) Run() error {
@@ -107,7 +107,7 @@ func (t *ArchiveDownloadTask) RunWithoutPushUploadTask() (*ArchiveContentUploadT
 	}
 	err = tool.Decompress(ss, dir, t.ArchiveInnerArgs, decompressUp)
 	if err != nil {
-		return nil, err
+		return nil, stderrors.Join(err, os.RemoveAll(dir))
 	}
 	baseName := strings.TrimSuffix(srcObj.GetName(), stdpath.Ext(srcObj.GetName()))
 	uploadTask := &ArchiveContentUploadTask{

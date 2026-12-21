@@ -53,16 +53,13 @@ const fetchEnDict = async (): Promise<Dictionary> => {
 // Fetch and flatten the dictionary, with English fallback
 const fetchDictionary = async (locale: Lang): Promise<Dictionary> => {
   try {
-    const dict: RawDictionary = (await import(`~/lang/${locale}/entry.ts`)).dict
-    const flatDict = i18n.flatten(dict)
-
-    // If not English, merge with English as fallback (English keys underneath, locale on top)
-    if (locale !== "en") {
-      const enDict = await fetchEnDict()
-      return { ...enDict, ...flatDict } as Dictionary
-    }
-
-    return flatDict
+    if (locale === "en") return await fetchEnDict()
+    const entry = await import(`~/lang/${locale}/entry.ts`)
+    const flatDict = i18n.flatten(entry.dict as RawDictionary)
+    // Complete translations check their keys against English at compile time.
+    // Partial locales still inherit missing messages.
+    if (entry.complete) return flatDict
+    return { ...(await fetchEnDict()), ...flatDict }
   } catch (err) {
     console.error(`Error loading dictionary for locale: ${locale}`, err)
     // Fallback to English if the requested locale fails to load

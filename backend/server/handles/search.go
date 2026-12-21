@@ -8,6 +8,7 @@ import (
 	"github.com/OpenListTeam/OpenList/v4/internal/model"
 	"github.com/OpenListTeam/OpenList/v4/internal/op"
 	"github.com/OpenListTeam/OpenList/v4/internal/search"
+	"github.com/OpenListTeam/OpenList/v4/internal/search/searcher"
 	"github.com/OpenListTeam/OpenList/v4/pkg/utils"
 	"github.com/OpenListTeam/OpenList/v4/server/common"
 	"github.com/gin-gonic/gin"
@@ -43,9 +44,13 @@ func Search(c *gin.Context) {
 		common.ErrorResp(c, err, 400)
 		return
 	}
-	nodes, total, err := search.SearchFiltered(c, req.SearchReq, func(node model.SearchNode) bool {
-		return isSearchNodeAccessible(user, node, req.Password, op.GetNearestMeta)
-	})
+	resolveMeta, err := op.GetMetaResolver()
+	if err != nil {
+		common.ErrorResp(c, err, 500)
+		return
+	}
+	filter := searchAccessFilter(user, req.Password, resolveMeta)
+	nodes, total, err := search.SearchFiltered(c.Request.Context(), req.SearchReq, filter)
 	if err != nil {
 		common.ErrorResp(c, err, 500)
 		return
@@ -56,20 +61,26 @@ func Search(c *gin.Context) {
 	})
 }
 
-func isSearchNodeAccessible(user *model.User, node model.SearchNode, password string, resolveMeta func(string) (*model.Meta, error)) bool {
-	if !utils.IsSubPath(user.BasePath, node.Parent) {
-		return false
+func searchAccessFilter(user *model.User, password string, resolveMeta func(string) (*model.Meta, error)) searcher.Filter {
+	// Only the unrestricted root can rely entirely on index pagination.
+	if resolveMeta == nil && user.BasePath == "/" {
+		return nil
 	}
-	nodePath := path.Join(node.Parent, node.Name)
-	metaPath := node.Parent
-	if node.IsDir {
-		metaPath = nodePath
+	canAccess := common.NewAccessFilter(user, password)
+	return func(node model.SearchNode) bool {
+		if !utils.IsSubPath(user.BasePath, node.Parent) {
+			return false
+		}
+		if resolveMeta == nil {
+			return true
+		}
+		nodePath := path.Join(node.Parent, node.Name)
+		meta, err := resolveMeta(nodePath)
+		if err != nil && !errors.Is(errors.Cause(err), errs.MetaNotFound) {
+			return false
+		}
+		return canAccess(meta, nodePath)
 	}
-	meta, err := resolveMeta(metaPath)
-	if err != nil && !errors.Is(errors.Cause(err), errs.MetaNotFound) {
-		return false
-	}
-	return common.CanAccess(user, meta, nodePath, password)
 }
 
 func nodeToSearchResp(node model.SearchNode) SearchResp {

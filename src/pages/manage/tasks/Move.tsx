@@ -10,7 +10,8 @@ const Move = () => {
       type="move"
       canRetry
       nameAnalyzer={{
-        regex: /^move \[(.*\/([^\/]*))]\((.*\/([^\/]*))\) to \[(.+)]\((.+)\)$/,
+        regex:
+          /^(?:move|move_merge) \[(.*\/([^\/]*))]\((.*\/([^\/]*))\) to \[(.+)]\((.+)\)$/,
         title: (matches) => {
           if (matches[4] !== "") return matches[4]
           return matches[2] === "" ? "/" : matches[2]

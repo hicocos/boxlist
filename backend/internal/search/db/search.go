@@ -22,6 +22,10 @@ func (D DB) Search(ctx context.Context, req model.SearchReq) ([]model.SearchNode
 	return db.SearchNode(ctx, req, true)
 }
 
+func (D DB) SearchFiltered(ctx context.Context, req model.SearchReq, filter searcher.Filter) ([]model.SearchNode, int64, error) {
+	return db.SearchNodeFiltered(ctx, req, true, filter)
+}
+
 func (D DB) Index(ctx context.Context, node model.SearchNode) error {
 	return db.CreateSearchNode(&node)
 }

@@ -1,187 +1,163 @@
-import axios from "axios"
-import { local, password, selectedObjs as _selectedObjs } from "~/store"
-import { fsList, notify, pathBase, pathJoin } from "~/utils"
-import { getLinkByDirAndObj, useRouter, useT } from "~/hooks"
-import { useSelectedLink } from "~/hooks"
-import { Obj } from "~/types"
+import axios, { type CancelToken } from "axios"
+import { getSettingBool, local, me, password, selectedObjs } from "~/store"
+import { bus, fsList, notify, pathBase, pathDir, pathJoin } from "~/utils"
+import { getLinkByDirAndObj, useRouter, useSelectedLink, useT } from "~/hooks"
+import { Obj, UserMethods } from "~/types"
+import type { ZipEntry } from "~/utils/zip-stream"
 
-interface File {
-  path: string
-  dir: string
+export const canPackageDownload = () =>
+  UserMethods.is_admin(me()) || getSettingBool("package_download")
+
+export interface DownloadEntry extends ZipEntry {
   url: string
-  name: string
 }
 
-function isEmpty(value: string | object): boolean {
-  return value === undefined || value === null || value === ""
-}
-function isNullOrUndefined(value: string | object): boolean {
-  return value === undefined || value === null
-}
-
-async function getSaveDir(rpc_url: string, rpc_secret: string) {
-  let save_dir: string = "/downloads/openlist"
-
-  const resp = await axios.post(rpc_url, {
-    id: Math.random().toString(),
-    jsonrpc: "2.0",
-    method: "aria2.getGlobalOption",
-    params: ["token:" + (rpc_secret ?? "")],
-  })
-  console.log(resp)
-  if (resp.status === 200) {
-    if (!isEmpty(resp.data.result.dir)) {
-      save_dir = resp.data.result.dir
+// Keep paths relative to the selected directory for both ZIP and Aria2.
+export async function collectDownloads(
+  selected: readonly Obj[],
+  root: string,
+  share: boolean,
+  token?: CancelToken,
+  onFolder?: (path: string) => void,
+) {
+  const pwd = password()
+  const entries: DownloadEntry[] = []
+  const seen = new Set<string>()
+  const walk = async (objects: readonly Obj[], parent: string) => {
+    for (const obj of objects) {
+      token?.throwIfRequested()
+      const name = parent ? pathJoin(parent, obj.name) : obj.name
+      if (
+        !obj.name ||
+        obj.name === "." ||
+        obj.name === ".." ||
+        /[\/\\\0]/.test(obj.name) ||
+        seen.has(name)
+      )
+        throw new Error(`Invalid or duplicate path: ${name}`)
+      seen.add(name)
+      entries.push({
+        name,
+        size: obj.size,
+        modified: obj.modified,
+        directory: obj.is_dir,
+        url: obj.is_dir
+          ? ""
+          : getLinkByDirAndObj(
+              pathJoin(root, parent),
+              obj,
+              "direct",
+              share,
+              true,
+              pwd,
+            ),
+      })
+      if (obj.is_dir) {
+        onFolder?.(name)
+        const resp = await fsList(pathJoin(root, name), pwd, 1, 0, false, token)
+        if (resp.code !== 200) throw new Error(`${name} · ${resp.message}`)
+        await walk(resp.data.content ?? [], name)
+      }
     }
-    save_dir = save_dir.endsWith("/") ? save_dir.slice(0, -1) : save_dir
   }
-  return save_dir
+  await walk(selected, "")
+  return entries
 }
+
 export const useDownload = () => {
   const { rawLinks } = useSelectedLink()
   const t = useT()
   const { pathname, isShare } = useRouter()
+  const files = async (selected: Obj[]) => {
+    if (selected.some((obj) => obj.is_dir))
+      notify.info(t("home.package_download.fetching_struct"))
+    const items = await collectDownloads(selected, pathname(), isShare())
+    const result = items.filter((item) => !item.directory)
+    if (!result.length) notify.warning(t("home.package_download.empty"))
+    return result
+  }
   return {
     batchDownloadSelected: () => {
-      const urls = rawLinks(true)
-      urls.forEach((url) => {
-        window.open(url, "_blank")
-      })
+      if (selectedObjs().some((obj) => obj.is_dir)) {
+        if (canPackageDownload()) {
+          bus.emit("tool", "package_download")
+          return
+        }
+        notify.warning(t("home.toolbar.package_download_disabled"))
+      }
+      rawLinks(true).forEach((url) => window.open(url, "_blank"))
     },
     sendToAria2: async () => {
-      const selectedObjs = _selectedObjs()
-      const fetchFolderStructure = async (
-        pre: string,
-        obj: Obj,
-      ): Promise<File[] | string> => {
-        if (!obj.is_dir) {
-          return [
-            {
-              path: pathJoin(pre, obj.name),
-              dir: pre,
-              url: getLinkByDirAndObj(
-                pathJoin(pathname(), pre),
-                obj,
-                "direct",
-                isShare(),
-                true,
-              ),
-              name: obj.name,
-            },
-          ]
-        } else {
-          const resp = await fsList(
-            pathJoin(pathname(), pre, obj.name),
-            password(),
-          )
-          if (resp.code !== 200) {
-            return resp.message
-          }
-          const res: File[] = []
-          for (const _obj of resp.data.content ?? []) {
-            const _res = await fetchFolderStructure(
-              pathJoin(pre, obj.name),
-              _obj,
-            )
-            if (typeof _res === "string") {
-              return _res
-            } else {
-              res.push(..._res)
-            }
-          }
-          return res
-        }
-      }
       const { aria2_rpc_url, aria2_rpc_secret } = local
       if (!aria2_rpc_url) {
         notify.warning(t("home.toolbar.aria2_not_set"))
         return
       }
+      const rpc = async (method: string, ...params: unknown[]) => {
+        if (aria2_rpc_secret) params.unshift("token:" + aria2_rpc_secret)
+        const { data } = await axios.post(aria2_rpc_url, {
+          id: Math.random().toString(),
+          jsonrpc: "2.0",
+          method,
+          params,
+        })
+        if (data.error) throw new Error(data.error.message)
+        return data.result
+      }
+      let sent = 0
+      let total = 0
       try {
-        let save_dir = "/downloads/openlist"
-        // TODO: select dir, but it seems there is no way to get the full path
-        // if (window.showDirectoryPicker) {
-        //   const dirHandle = await window.showDirectoryPicker()
-        //   save_dir = dirHandle.name
-        //   console.log(dirHandle)
-        //   return
-        // }
-        save_dir = await getSaveDir(aria2_rpc_url, aria2_rpc_secret)
-        let isStartAria2Mission = false
-        notify.info(`${t("home.package_download.fetching_struct")}`)
-        for (const obj of selectedObjs) {
-          const res = await fetchFolderStructure("", obj)
-
-          if (typeof res !== "object" || res.length === undefined) {
-            notify.error(
-              `${t("home.package_download.fetching_struct_failed")}: ${res}`,
-            )
-            return res
-          } else {
-            for (let key = 0; key < res.length; key++) {
-              if (
-                isEmpty(res[key].path) ||
-                isNullOrUndefined(res[key].dir) ||
-                isEmpty(res[key].url) ||
-                isEmpty(res[key].name)
-              ) {
-                notify.error(
-                  `${t(
-                    "home.package_download.fetching_struct_failed",
-                  )}: ${JSON.stringify(res[key])}`,
-                )
-                continue
-              }
-              if (!isStartAria2Mission) {
-                isStartAria2Mission = true
-                notify.info(`${t("home.package_download.downloading")}`)
-              }
-              const resp = await axios.post(aria2_rpc_url, {
-                id: Math.random().toString(),
-                jsonrpc: "2.0",
-                method: "aria2.addUri",
-                params: [
-                  "token:" + (aria2_rpc_secret ?? ""),
-                  [res[key].url],
-                  {
-                    out: res[key].name,
-                    dir: save_dir + res[key].dir,
-                    "check-certificate": "false",
-                  },
-                ],
-              })
-              console.log(resp)
-            }
-          }
+        const items = await files(selectedObjs())
+        if (!items.length) return
+        total = items.length
+        const options = await rpc("aria2.getGlobalOption")
+        const base = options.dir.replace(/\/$/, "")
+        for (const { name, url } of items) {
+          const parent = pathDir(name)
+          const gid = await rpc("aria2.addUri", [url], {
+            out: pathBase(name),
+            dir: parent ? `${base}/${parent}` : base || "/",
+          })
+          if (!gid) throw new Error(name)
+          sent++
         }
         notify.success(t("home.toolbar.send_aria2_success"))
-      } catch (e) {
-        console.error(e)
-        notify.error(`failed to send to aria2: ${e}`)
+      } catch (error) {
+        const message = axios.isAxiosError(error)
+          ? error.response?.data?.error?.message || error.message
+          : String(error)
+        const status = total
+          ? `Aria2 (${sent}/${total})`
+          : t("home.package_download.fetching_struct_failed")
+        notify.error(`${status} · ${message}`)
       }
     },
-    playlistDownloadSelected: () => {
-      const selectedObjs = _selectedObjs().filter((obj) => !obj.is_dir)
-      let saveName = pathBase(pathname())
-      if (selectedObjs.length === 1) {
-        saveName = selectedObjs[0].name
+    playlistDownloadSelected: async () => {
+      const selected = selectedObjs()
+      const saveName =
+        (selected.length === 1 ? selected[0].name : pathBase(pathname())) ||
+        t("manage.sidemenu.home")
+      try {
+        const items = await files(selected)
+        if (!items.length) return
+        const lines = items.map(
+          ({ name, url }) =>
+            `#EXTINF:-1,${pathBase(name)?.replace(/[\r\n]/g, " ")}\n${url}\n`,
+        )
+        const a = document.createElement("a")
+        a.href = URL.createObjectURL(
+          new Blob(["#EXTM3U\n", ...lines], {
+            type: "application/x-mpegURL",
+          }),
+        )
+        a.download = `${saveName}.m3u8`
+        a.click()
+        URL.revokeObjectURL(a.href)
+      } catch (error) {
+        notify.error(
+          `${t("home.package_download.fetching_struct_failed")} · ${error}`,
+        )
       }
-      if (!saveName) {
-        saveName = t("manage.sidemenu.home")
-      }
-      const m3u8Content = selectedObjs.reduce(
-        (acc, obj, index) =>
-          `${acc}#EXTINF:-1,${obj.name}\n${rawLinks(true)[index]}\n`,
-        "#EXTM3U\n",
-      )
-      const m3u8Blob = new Blob([m3u8Content], {
-        type: "application/x-mpegURL",
-      })
-      const a = document.createElement("a")
-      a.href = URL.createObjectURL(m3u8Blob)
-      a.download = `${saveName}.m3u8`
-      a.click()
-      URL.revokeObjectURL(a.href)
     },
   }
 }

@@ -5,16 +5,59 @@ import (
 	"path"
 
 	"github.com/OpenListTeam/OpenList/v4/internal/conf"
+	"github.com/OpenListTeam/OpenList/v4/internal/driver"
 	"github.com/OpenListTeam/OpenList/v4/internal/errs"
 	"github.com/OpenListTeam/OpenList/v4/internal/model"
 	"github.com/OpenListTeam/OpenList/v4/internal/op"
+	"github.com/OpenListTeam/OpenList/v4/pkg/utils"
 	"github.com/OpenListTeam/OpenList/v4/server/common"
 	"github.com/pkg/errors"
 	log "github.com/sirupsen/logrus"
 )
 
-// List files
-func list(ctx context.Context, path string, args *ListArgs) ([]model.Obj, error) {
+// BatchDirectory keeps the readable sources and the names reserved by all
+// entries (including hidden objects and mounts) from one storage listing.
+type BatchDirectory struct {
+	Storage    driver.Driver
+	Visible    []model.Obj
+	Occupied   map[string]model.Obj
+	actualPath string
+}
+
+// A recursive operation may be started inside a directory link, before the
+// traversal gets a chance to see that link among a parent's children.
+func (d *BatchDirectory) CheckRecursiveRoot(ctx context.Context) error {
+	links, ok := d.Storage.(driver.DirectoryLinks)
+	if !ok {
+		return nil
+	}
+	for dir := d.actualPath; dir != "/"; dir = path.Dir(dir) {
+		obj, err := op.GetUnwrap(ctx, d.Storage, dir)
+		if err != nil {
+			return err
+		}
+		linked, err := links.IsDirectoryLink(obj)
+		if err != nil {
+			return err
+		}
+		if linked {
+			return errors.WithMessage(errs.PermissionDenied, "recursive operations cannot follow directory links")
+		}
+	}
+	return nil
+}
+
+func ListForBatch(ctx context.Context, dir string) (*BatchDirectory, error) {
+	d := &BatchDirectory{}
+	objs, err := list(ctx, dir, &ListArgs{Refresh: true}, d)
+	if err != nil {
+		return nil, err
+	}
+	d.Visible = objs
+	return d, nil
+}
+
+func list(ctx context.Context, path string, args *ListArgs, snapshot *BatchDirectory) ([]model.Obj, error) {
 	meta, _ := ctx.Value(conf.MetaKey).(*model.Meta)
 	user, _ := ctx.Value(conf.UserKey).(*model.User)
 	virtualFiles := op.GetStorageVirtualFilesWithDetailsByPath(ctx, path, !args.WithStorageDetails, args.Refresh, "")
@@ -39,40 +82,58 @@ func list(ctx context.Context, path string, args *ListArgs) ([]model.Obj, error)
 			if !args.NoLog {
 				log.Errorf("fs/list: %+v", err)
 			}
-			if len(virtualFiles) == 0 {
+			if len(virtualFiles) == 0 || snapshot != nil {
 				return nil, errors.WithMessage(err, "failed get objs")
 			}
 		}
 	}
 
+	if snapshot != nil {
+		snapshot.Storage = storage
+		snapshot.actualPath = actualPath
+		snapshot.Occupied = make(map[string]model.Obj, len(_objs)+len(virtualFiles))
+		for _, file := range _objs {
+			snapshot.Occupied[file.GetName()] = file
+		}
+		for _, file := range virtualFiles {
+			snapshot.Occupied[file.GetName()] = file
+		}
+	}
 	om := model.NewObjMerge()
 	if whetherHide(user, meta, path) {
 		om.InitHideReg(meta.Hide)
 	}
 	objs := om.Merge(_objs, virtualFiles...)
-	objs, err = filterReadableObjs(objs, user, path, meta)
+	objs, err = filterReadableObjs(objs, user, path)
 	if err == nil && args.WithFolderSizes && user != nil {
 		applyFolderSizes(storage, user, path, objs, virtualFiles)
 	}
 	return objs, err
 }
 
-func filterReadableObjs(objs []model.Obj, user *model.User, reqPath string, parentMeta *model.Meta) ([]model.Obj, error) {
+func filterReadableObjs(objs []model.Obj, user *model.User, reqPath string) ([]model.Obj, error) {
+	if user == nil || len(objs) == 0 {
+		return objs, nil
+	}
+	parent, restricted, err := op.GetChildReadRules(reqPath)
+	if err != nil {
+		return nil, err
+	}
+	deniedByParent := parent != nil && parent.ReadUsersSub && !common.CanRead(user, parent, reqPath)
+	if !deniedByParent && len(restricted) == 0 {
+		return objs, nil
+	}
 	// Merge owns this slice, so filtering cannot change the driver's cache.
 	result := objs[:0]
 	for _, obj := range objs {
-		if !obj.IsDir() && parentMeta == nil {
+		if !deniedByParent && !restricted[utils.FoldPath(obj.GetName())] {
 			result = append(result, obj)
 			continue
 		}
-		meta := parentMeta
 		objPath := path.Join(reqPath, obj.GetName())
-		if obj.IsDir() {
-			var err error
-			meta, err = op.GetNearestMeta(objPath)
-			if err != nil && !errors.Is(errors.Cause(err), errs.MetaNotFound) {
-				return nil, err
-			}
+		meta, err := op.GetNearestMeta(objPath)
+		if err != nil && !errors.Is(err, errs.MetaNotFound) {
+			return nil, err
 		}
 		if common.CanRead(user, meta, objPath) {
 			result = append(result, obj)

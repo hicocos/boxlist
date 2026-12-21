@@ -17,6 +17,7 @@
     "tasks": "Tasks",
     "upload": "Upload",
     "copy": "Copy",
+    "remove": "Delete",
     "move": "Move",
     "decompress": "Decompress",
     "backup-restore": "Backup & Restore",

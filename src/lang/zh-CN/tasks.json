@@ -11,6 +11,13 @@
   "clear_succeeded": "清除成功项",
   "retry": "重试",
   "retry_failed": "重试失败项",
+  "steps": {
+    "source": "读取源文件",
+    "list": "读取目录",
+    "link": "获取源文件链接",
+    "decompress": "解压文件",
+    "upload": "上传文件"
+  },
   "state": {
     "0": "等待中",
     "1": "运行中",
@@ -59,6 +66,7 @@
       "password": "解压密码"
     },
     "time_elapsed": "用时",
+    "last_step": "最后步骤",
     "status": "状态",
     "err": "错误"
   },

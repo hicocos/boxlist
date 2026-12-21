@@ -38,7 +38,7 @@ export type StoreObj = Obj & {
 
 export type ArchiveObj = Obj & {
   inner_path?: string
-  archive?: Obj
+  archive?: Obj & { raw_url: string }
   pass?: string
 }
 

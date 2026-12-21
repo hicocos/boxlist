@@ -13,7 +13,6 @@ import (
 	"github.com/OpenListTeam/OpenList/v4/internal/op"
 	"github.com/OpenListTeam/OpenList/v4/server/common"
 	"github.com/gin-gonic/gin"
-	"github.com/pkg/errors"
 )
 
 type FsGetDirectUploadInfoReq struct {
@@ -54,17 +53,7 @@ func FsGetDirectUploadInfo(c *gin.Context) {
 	dstPath := stdpath.Join(path, req.FileName)
 	path = stdpath.Dir(dstPath)
 	req.FileName = stdpath.Base(dstPath)
-	parentMeta, err := op.GetNearestMeta(path)
-	if err != nil && !errors.Is(errors.Cause(err), errs.MetaNotFound) {
-		common.ErrorResp(c, err, 500, true)
-		return
-	}
-	if !user.CanWriteContent() && !common.CanWriteContentBypassUserPerms(parentMeta, path) {
-		common.ErrorResp(c, errs.PermissionDenied, 403)
-		return
-	}
-	if !common.CanWrite(user, parentMeta, path) {
-		common.ErrorResp(c, errs.PermissionDenied, 403)
+	if !common.CheckContentWrite(c, user, dstPath) {
 		return
 	}
 	// A single-segment file name can still name a nested mount point.
@@ -83,16 +72,8 @@ func FsGetDirectUploadInfo(c *gin.Context) {
 		return
 	}
 	overwrite := c.GetHeader("Overwrite") != "false"
-	if !overwrite {
-		res, err := fs.Get(c.Request.Context(), dstPath, &fs.GetArgs{NoLog: true})
-		if err != nil && !errs.IsObjectNotFound(err) {
-			common.ErrorResp(c, err, 500)
-			return
-		}
-		if res != nil {
-			common.ErrorStrResp(c, "file exists", 403)
-			return
-		}
+	if !overwrite && !uploadTargetAvailable(c, dstPath) {
+		return
 	}
 	if req.ContentType != "" {
 		if _, _, err := mime.ParseMediaType(req.ContentType); err != nil {

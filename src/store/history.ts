@@ -284,16 +284,31 @@ export const recoverHistory = async (
 export const hasHistory = (path: string, page?: number) =>
   !!lookupHistory(path, page)
 
-/** Invalidate this directory only (all its pages unless a page is supplied). */
-export const clearHistory = (path: string, page?: number) => {
+/** A mutation invalidates the parent and any cached paths below changed items. */
+export const clearChangedHistory = (
+  path: string,
+  children: readonly string[] | "all",
+) => {
   ensureHistoryScope()
   const directory = normalizeDirectory(path)
-  if (page !== undefined) HistoryMap.delete(getHistoryKey(directory, page))
-  else
-    for (const history of HistoryMap.values()) {
-      if (history.path === directory)
-        HistoryMap.delete(getHistoryKey(directory, history.routePage))
+  const prefix = directory === "/" ? "/" : directory + "/"
+  const affected = children === "all" ? undefined : new Set(children)
+  for (const history of HistoryMap.values()) {
+    if (history.path !== directory) {
+      if (!history.path.startsWith(prefix)) continue
+      const child = history.path.slice(prefix.length).split("/", 1)[0]
+      if (affected && !affected.has(child)) continue
     }
+    HistoryMap.delete(getHistoryKey(history.path, history.routePage))
+  }
+  changed()
+}
+
+/** Navigation invalidates just this directory or the requested page. */
+export const clearHistory = (path: string, page?: number) => {
+  if (page === undefined) return clearChangedHistory(path, [])
+  ensureHistoryScope()
+  HistoryMap.delete(getHistoryKey(path, page))
   changed()
 }
 

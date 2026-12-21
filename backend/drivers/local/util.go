@@ -146,6 +146,14 @@ func (d *Local) GetSnapshot(videoPath string) (imgData *bytes.Buffer, err error)
 	return srcBuf, nil
 }
 
+func isStagingDir(dirname, name string) bool {
+	if !strings.HasPrefix(name, uploadDirPrefix) {
+		return false
+	}
+	_, staging := activeUploadDirs.Load(filepath.Join(dirname, name))
+	return staging
+}
+
 func readDir(dirname string) ([]fs.FileInfo, error) {
 	f, err := os.Open(dirname)
 	if err != nil {
@@ -157,11 +165,7 @@ func readDir(dirname string) ([]fs.FileInfo, error) {
 		return nil, err
 	}
 	list = slices.DeleteFunc(list, func(f fs.FileInfo) bool {
-		if !strings.HasPrefix(f.Name(), uploadDirPrefix) {
-			return false
-		}
-		_, staging := activeUploadDirs.Load(filepath.Join(dirname, f.Name()))
-		return staging
+		return isStagingDir(dirname, f.Name())
 	})
 	sort.Slice(list, func(i, j int) bool { return list[i].Name() < list[j].Name() })
 	return list, nil

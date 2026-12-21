@@ -82,6 +82,7 @@ export function ShareExpiration(props: {
               size="sm"
               variant={props.state.option() === option ? "solid" : "subtle"}
               aria-pressed={props.state.option() === option}
+              data-glass-cta={props.state.option() === option ? "primary" : "secondary"}
               onClick={() => props.state.select(option)}
             >
               {t(`shares.expiration.${option}`)}

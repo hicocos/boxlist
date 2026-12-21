@@ -155,7 +155,7 @@
     "send_aria2": "发送到 Aria2",
     "aria2_not_set": "请设置 Aria2 RPC URL",
     "send_aria2_success": "成功发送到 Aria2",
-    "pre_package_download-tips": "在浏览器中使用 StreamSaver 替代服务器进行包下载时，需要相应存储服务支持 CORS，不支持的存储将会导致下载失败。",
+    "pre_package_download-tips": "浏览器会将所选内容打包成 ZIP。请保持页面打开，跨域下载需要存储服务支持 CORS。",
     "package_download-tips": "正在下载，请稍候不要关闭页面",
     "playlist_download": "播放列表下载",
     "upload": "上传",
@@ -174,7 +174,7 @@
     "sequential_renaming_desc": "新的文件名将会附加一个起始数值，并按顺序从起始值开始每次加 1 进行显示。请在首行输入新文件名，第二行输入起始数值。支持使用 {number} 占位符。",
     "sequential_renaming_input3_placeholder": "前导零填充宽度（可选）",
     "find_replace": "查找并替换",
-    "find_replace_desc": "查找并替换"
+    "find_replace_desc": "只替换每个名称中首次匹配的文本。替换内容按原文保留。"
   },
   "upload": {
     "add_as_task": "添加为任务",
@@ -257,6 +257,7 @@
     }
   },
   "package_download": {
+    "empty": "所选项目中没有可下载的文件",
     "current_status": "当前状态",
     "initializing": "正在初始化",
     "fetching_struct": "正在获取文件夹结构",
@@ -281,6 +282,13 @@
   "fetching_settings_failed": "获取设置失败： ",
   "get_current_user_failed": "获取当前用户失败：",
   "Loading storage, please wait": "正在加载储存，请稍候",
+  "transfer": {
+    "copy": "已复制 {{count}} 项",
+    "move": "已移动 {{count}} 项",
+    "skipped": "已跳过 {{count}} 项",
+    "removed_empty": "已移除 {{count}} 个空文件夹",
+    "changed": "目录或权限已变化，请重新选择。"
+  },
   "conflict_policy": {
     "cancel_if_exists": "如果文件存在则取消",
     "overwrite_existing": "覆盖现有文件",

@@ -1,5 +1,26 @@
-import { ShareInfo } from "~/types"
+import {
+  ExtractFolder,
+  OrderBy,
+  OrderDirection,
+  Share,
+  ShareInfo,
+} from "~/types"
 import { base_path } from "."
+
+export const newShare = (files: string[] = []): Share => ({
+  id: undefined,
+  files,
+  disabled: false,
+  expires: null,
+  pwd: "",
+  max_accessed: 0,
+  order_by: OrderBy.None,
+  order_direction: OrderDirection.None,
+  extract_folder: ExtractFolder.None,
+  remark: "",
+  readme: "",
+  header: "",
+})
 
 const letters = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
 

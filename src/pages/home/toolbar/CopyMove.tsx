@@ -1,20 +1,38 @@
-import { Checkbox, createDisclosure, VStack, Button } from "@hope-ui/solid"
+import { Button, Checkbox, createDisclosure, VStack } from "@hope-ui/solid"
 import { createSignal, onCleanup } from "solid-js"
+import { CgFolderAdd } from "solid-icons/cg"
 import { ModalFolderChoose, FolderTreeHandler } from "~/components"
 import { useFetch, usePath, useRouter, useT } from "~/hooks"
-import { selectedObjs, userCan } from "~/store"
-import { bus, fsCopy, fsMove, handleRespWithNotifySuccess } from "~/utils"
-import { CgFolderAdd } from "solid-icons/cg"
+import {
+  clearChangedHistory,
+  hasSelectableTargets,
+  objStore,
+  selectedObjs,
+  State,
+  userCan,
+} from "~/store"
+import { StoreObj } from "~/types"
+import {
+  bus,
+  fsCopy,
+  fsMove,
+  handleResp,
+  joinBase,
+  notify,
+  pathJoin,
+  TransferResult,
+} from "~/utils"
+import { uxText } from "~/utils/ux"
+import { canUseSelectionAction } from "./operations"
 
 export const CreateFolderButton = (props: { handler?: FolderTreeHandler }) => {
-  if (!userCan("write_content")) {
-    return null
-  }
+  if (!userCan("write_content")) return null
   const t = useT()
   return (
     <Button
       leftIcon={<CgFolderAdd />}
       size="sm"
+      disabled={props.handler?.creating()}
       onClick={() => props.handler?.startCreateFolder()}
     >
       {t("home.toolbar.mkdir")}
@@ -22,146 +40,164 @@ export const CreateFolderButton = (props: { handler?: FolderTreeHandler }) => {
   )
 }
 
-export const Copy = () => {
+export const notifyTransferQueued = (
+  action: "copy" | "move" | "decompress",
+  details = "",
+) => {
   const t = useT()
-  const { isOpen, onOpen, onClose } = createDisclosure()
-  const [loading, ok] = useFetch(fsCopy)
-  const { pathname } = useRouter()
-  const { refresh } = usePath()
-  const [overwrite, setOverwrite] = createSignal(false)
-  const [merge, setMerge] = createSignal(false)
-  const handler = (name: string) => {
-    if (name === "copy") {
-      onOpen()
-      setOverwrite(false)
-      setMerge(false)
-    }
-  }
-  bus.on("tool", handler)
-  onCleanup(() => {
-    bus.off("tool", handler)
-  })
-  return (
-    <ModalFolderChoose
-      header={t("home.toolbar.choose_dst_folder")}
-      opened={isOpen()}
-      onClose={onClose}
-      loading={loading()}
-      headerSlot={(handler) => <CreateFolderButton handler={handler} />}
-      footerSlot={
-        <VStack w="$full" spacing="$2">
-          <Checkbox
-            mr="auto"
-            checked={overwrite()}
-            onChange={() => {
-              const curOverwrite = !overwrite()
-              if (curOverwrite) {
-                setMerge(false)
-              }
-              setOverwrite(curOverwrite)
-            }}
-          >
-            {t("home.conflict_policy.overwrite_existing")}
-          </Checkbox>
-          <Checkbox
-            mr="auto"
-            checked={merge()}
-            onChange={() => {
-              setMerge(!merge())
-            }}
-            disabled={overwrite()}
-          >
-            {t("home.conflict_policy.skip_existing")}
-          </Checkbox>
-        </VStack>
-      }
-      onSubmit={async (dst) => {
-        const resp = await ok(
-          pathname(),
-          dst,
-          selectedObjs().map((obj) => obj.name),
-          overwrite(),
-          merge(),
-        )
-        handleRespWithNotifySuccess(resp, () => {
-          refresh()
-          onClose()
-        })
-      }}
-    />
+  notify.render(
+    <a href={joinBase("/@manage/tasks", action)}>
+      {t("home.toolbar." + action)} · {details}
+      {uxText(
+        "已提交后台任务，查看进度 →",
+        "Queued. View progress →",
+        "已提交背景任務，查看進度 →",
+      )}
+    </a>,
   )
 }
 
-export const Move = () => {
+export const notifyTransferResult = (
+  action: "copy" | "move",
+  result: TransferResult | null,
+  message: string,
+) => {
+  const t = useT()
+  const details: string[] = []
+  if (result?.completed || (result?.completed === 0 && !result.tasks?.length)) {
+    details.push(t(`home.transfer.${action}`, { count: result.completed }))
+  }
+  if (result?.skipped)
+    details.push(t("home.transfer.skipped", { count: result.skipped }))
+  if (result?.tasks?.length) {
+    notifyTransferQueued(
+      action,
+      details.length ? details.join(" · ") + " · " : "",
+    )
+  } else if (result?.completed === 0) {
+    notify.info(details.join(" · "))
+  } else {
+    notify.success(details.join(" · ") || message)
+  }
+}
+
+const Transfer = (props: { action: "copy" | "move" }) => {
   const t = useT()
   const { isOpen, onOpen, onClose } = createDisclosure()
-  const [loading, ok] = useFetch(fsMove)
-  const { pathname } = useRouter()
+  const [loading, submit] = useFetch(props.action === "copy" ? fsCopy : fsMove)
+  const { pathname, isShare } = useRouter()
   const { refresh } = usePath()
-  const [overwrite, setOverwrite] = createSignal(false)
-  const [skipExisting, setSkipExisting] = createSignal(false)
+  const [policy, setPolicy] = createSignal<"cancel" | "overwrite" | "skip">(
+    "cancel",
+  )
+  const [targets, setTargets] = createSignal<StoreObj[]>([])
+  const [names, setNames] = createSignal<string[]>([])
+  const [source, setSource] = createSignal("")
+  const permitted = () =>
+    !isShare() &&
+    canUseSelectionAction(props.action) &&
+    [State.Folder, State.FetchingMore].includes(objStore.state)
   const handler = (name: string) => {
-    if (name === "move") {
-      onOpen()
-      setOverwrite(false)
-      setSkipExisting(false)
-    }
+    if (name !== props.action || !permitted() || loading()) return
+    const selected = selectedObjs()
+    if (!selected.length) return
+    setSource(pathname())
+    setTargets(selected)
+    setNames(selected.map((obj) => obj.name))
+    setPolicy("cancel")
+    onOpen()
   }
   bus.on("tool", handler)
-  onCleanup(() => {
-    bus.off("tool", handler)
-  })
+  onCleanup(() => bus.off("tool", handler))
+  const validate = (dst: string) => {
+    if (
+      !permitted() ||
+      pathname() !== source() ||
+      !hasSelectableTargets(targets(), names())
+    )
+      return uxText(
+        "目录、项目或权限已变化，请重新选择。",
+        "Directory, items or permissions changed. Select again.",
+        "目錄、項目或權限已變更，請重新選取。",
+      )
+    if (source() === dst)
+      return uxText(
+        "请选择其他目录。",
+        "Choose a different directory.",
+        "請選擇其他目錄。",
+      )
+    if (
+      targets().some((obj) => {
+        if (!obj.is_dir) return false
+        const dir = pathJoin(source(), obj.name)
+        return dst === dir || dst.startsWith(dir + "/")
+      })
+    )
+      return uxText(
+        "不能选择要操作的文件夹或它的子目录。",
+        "Choose a destination outside the selected folders.",
+        "不能選擇要操作的資料夾或它的子目錄。",
+      )
+  }
   return (
     <ModalFolderChoose
       header={t("home.toolbar.choose_dst_folder")}
       opened={isOpen()}
       onClose={onClose}
       loading={loading()}
+      validate={validate}
       headerSlot={(handler) => <CreateFolderButton handler={handler} />}
       footerSlot={
         <VStack w="$full" spacing="$2">
           <Checkbox
             mr="auto"
-            checked={overwrite()}
-            onChange={() => {
-              const curOverwrite = !overwrite()
-              if (curOverwrite) {
-                setSkipExisting(false)
-              }
-              setOverwrite(curOverwrite)
-            }}
+            checked={policy() === "overwrite"}
+            onChange={() =>
+              setPolicy(policy() === "overwrite" ? "cancel" : "overwrite")
+            }
           >
             {t("home.conflict_policy.overwrite_existing")}
           </Checkbox>
           <Checkbox
             mr="auto"
-            checked={skipExisting()}
-            onChange={() => {
-              setSkipExisting(!skipExisting())
-            }}
-            disabled={overwrite()}
+            checked={policy() === "skip"}
+            onChange={() => setPolicy(policy() === "skip" ? "cancel" : "skip")}
           >
             {t("home.conflict_policy.skip_existing")}
           </Checkbox>
         </VStack>
       }
       onSubmit={async (dst) => {
-        const resp = await ok(
-          pathname(),
+        if (validate(dst) || loading()) return
+        const resp = await submit(
+          source(),
           dst,
-          selectedObjs().map((obj) => obj.name),
-          overwrite(),
-          skipExisting(),
+          names(),
+          policy() === "overwrite",
+          policy() === "skip",
         )
-        handleRespWithNotifySuccess(resp, () => {
-          refresh()
+        handleResp(resp, (result) => {
+          clearChangedHistory(dst, names())
+          if (props.action === "move") clearChangedHistory(source(), names())
+          if (pathname() === source()) void refresh()
           onClose()
+          notifyTransferResult(props.action, result, resp.message)
         })
       }}
-    />
-    // <CenterIcon tip="move" viewBox="0 0 1024 1024" fill="currentColor">
-    //   <path d="M840.704 256h-36.992c-82.624 0-82.496-128-140.864-128H311.232C245.44 128 192 181.44 192 247.296V384h64V247.296C256 216.832 280.832 192 311.232 192h339.456c3.968 6.144 9.024 15.36 12.672 22.208C684.8 253.76 720.704 320 803.712 320h36.992C869.12 320 896 351.104 896 384v392.768c0 30.4-24.832 55.232-55.296 55.232H311.232c-30.4 0-55.232-24.832-55.232-55.232V704h-64v72.768C192 842.624 245.44 896 311.232 896H840.64C906.56 896 960 842.624 960 776.768V384c0-65.856-53.44-128-119.296-128z"></path>
-    //   <path d="M497.344 693.824L630.4 563.968c0.128-0.128 0.192-0.32 0.32-0.512 2.816-2.816 5.184-9.536 6.784-13.248 1.344-3.456 1.856-0.64 2.112-4.096 0-0.768 0.384-1.408 0.384-2.112 0-0.512-0.256-0.896-0.256-1.344-0.192-3.84-0.896-5.76-2.24-9.344-1.344-3.264-3.52-6.016-5.76-8.64-0.512-0.64-0.768-1.536-1.344-2.112L497.344 389.632c-12.8-12.864-33.6-6.976-46.4 5.888-12.864 12.8-12.864 33.6 0 46.464l76.864 70.976-429.632 0.064c-18.752 0-33.984 12.8-33.92 30.912-0.064 18.112 15.168 29.696 33.984 29.696h429.632l-76.864 79.552c-12.864 12.864-12.864 33.6 0 46.528 6.4 6.4 14.72 3.776 23.168 3.776s16.832-3.328 23.168-9.664z"></path>
-    // </CenterIcon>
+    >
+      <p style={{ "overflow-wrap": "anywhere", "margin-bottom": "0.5rem" }}>
+        {t("home.toolbar." + props.action)} ·{" "}
+        {names().length === 1
+          ? names()[0]
+          : uxText(
+              `${names().length} 项`,
+              `${names().length} items`,
+              `${names().length} 項`,
+            )}
+      </p>
+    </ModalFolderChoose>
   )
 }
+
+export const Copy = () => <Transfer action="copy" />
+export const Move = () => <Transfer action="move" />

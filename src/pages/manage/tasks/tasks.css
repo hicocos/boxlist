@@ -1,0 +1,115 @@
+.task-section {
+  container-type: inline-size;
+}
+.task-section .task-tools {
+  max-width: 100%;
+  align-items: center;
+}
+.task-section .task-tools > * {
+  margin: 0;
+}
+.task-row {
+  display: grid;
+  width: 100%;
+  padding: 8px;
+  align-items: center;
+  gap: 8px;
+  grid-template-areas: "name state progress speed actions";
+  grid-template-columns: minmax(0, 1fr) 82px 135px 100px 220px;
+}
+.task-list[data-admin="true"] .task-row {
+  grid-template-areas: "name creator state progress speed actions";
+  grid-template-columns: minmax(0, 1fr) 86px 82px 135px 100px 220px;
+}
+.task-row > * {
+  min-width: 0;
+}
+.task-name {
+  grid-area: name;
+}
+.task-creator {
+  grid-area: creator;
+}
+.task-state {
+  grid-area: state;
+}
+.task-progress {
+  grid-area: progress;
+}
+.task-speed {
+  grid-area: speed;
+}
+.task-actions {
+  grid-area: actions;
+}
+.task-row:not(.task-header) {
+  border-top: 1px solid var(--hope-colors-neutral5);
+}
+.task-row:not(.task-header) .task-progress {
+  display: flex;
+  align-items: center;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  gap: 4px;
+}
+.task-progress > span {
+  flex-shrink: 0;
+}
+.task-list .task-actions {
+  flex-wrap: wrap;
+}
+
+.task-details a {
+  color: var(--hope-colors-primary11);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+@container (max-width: 820px) {
+  .task-list .task-row,
+  .task-list[data-admin="true"] .task-row {
+    grid-template-areas:
+      "name name state"
+      "progress progress speed"
+      "creator actions actions";
+    grid-template-columns: minmax(0, 1fr) auto auto;
+    gap: 10px 8px;
+  }
+  .task-list .task-row.task-header {
+    grid-template-areas: "name state progress actions";
+    grid-template-columns: minmax(0, 1fr) auto auto auto;
+    gap: 10px;
+  }
+  .task-header .task-speed,
+  .task-header .task-creator,
+  .task-header .task-actions > p {
+    display: none;
+  }
+  .task-row > .task-creator {
+    justify-content: start;
+  }
+  .task-row > .task-speed {
+    justify-content: end;
+  }
+  .task-actions {
+    max-width: 100%;
+  }
+  .task-tools input {
+    max-width: 100%;
+  }
+  .task-tools .task-selection[data-selected="0"] {
+    display: none;
+  }
+}
+
+@container (max-width: 340px) {
+  .task-list .task-row.task-header {
+    grid-template-areas: "name actions" "state progress";
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+  .task-list .task-row:not(.task-header),
+  .task-list[data-admin="true"] .task-row:not(.task-header) {
+    grid-template-areas: "name state" "progress speed" "creator creator" "actions actions";
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+}

@@ -13,6 +13,8 @@ import {
   allChecked,
   checkboxOpen,
   countMsg,
+  getFilenameOverflow,
+  getMainColor,
   isIndeterminate,
   local,
   objStore,
@@ -188,8 +190,13 @@ const ListLayout = () => {
       onDragOver={onDragOver}
       oncapture:contextmenu={captureContentMenu}
       class="list viselect-container"
+      classList={{
+        "single-line-files": getFilenameOverflow() !== "multi_line",
+        "with-checkboxes": checkboxOpen(),
+      }}
       style={{
         "--file-row-hover": hoverColor(),
+        "--file-icon-color": getMainColor(),
         "--file-row-cursor":
           openWithDoubleClick() || toggleWithClick() ? "default" : "pointer",
       }}

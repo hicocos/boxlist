@@ -26,21 +26,13 @@ import { Dynamic } from "solid-js/web"
 import {
   getMainColor,
   getFilenameOverflow,
-  me,
+  userCan,
   OrderBy,
   password,
   objStore,
   ObjStore,
 } from "~/store"
-import {
-  Obj,
-  ObjTree,
-  UserMethods,
-  UserPermissions,
-  ObjType,
-  ArchiveObj,
-  Resp,
-} from "~/types"
+import { Obj, ObjTree, ObjType, ArchiveObj, Resp } from "~/types"
 import { useFetch, useRouter, useT, useUtil, useLink } from "~/hooks"
 import { ListTitle } from "~/pages/home/folder/List"
 import { cols } from "~/pages/home/folder/ListItem"
@@ -58,7 +50,10 @@ import {
 } from "~/utils"
 import naturalSort from "typescript-natural-sort"
 import Password from "~/pages/home/Password"
-import { useSelectWithMouse } from "~/pages/home/folder/helper"
+import {
+  useDismissContextMenu,
+  useSelectWithMouse,
+} from "~/pages/home/folder/helper"
 import { getIconByObj } from "~/utils/icon"
 import { uxText } from "~/utils/ux"
 import createMutex from "~/utils/mutex"
@@ -159,6 +154,7 @@ const ContextMenu = () => {
   const { copy } = useUtil()
   const { colorMode } = useColorMode()
   const { isShare } = useRouter()
+  useDismissContextMenu()
   return (
     <Menu
       id={2}
@@ -187,12 +183,7 @@ const ContextMenu = () => {
         <ItemContent name="copy_link" />
       </Item>
       <Item
-        hidden={() => {
-          const index = UserPermissions.findIndex(
-            (item) => item === "decompress",
-          )
-          return !isShare() && !UserMethods.can(me(), index)
-        }}
+        hidden={() => isShare() || !userCan("decompress")}
         onClick={({ props }) => {
           bus.emit(
             "extract",
@@ -251,9 +242,9 @@ const Preview = () => {
   const [selectedFile, setSelectedFile] = createSignal<string>("")
   const [selectedPreviewKey, setSelectedPreviewKey] = createSignal("")
   const getObjsMutex = createMutex()
-  const toList = (tree: ObjTree[] | Obj[]): List => {
-    let l: List = {}
-    tree.forEach((item: any) => {
+  const toList = (tree: ObjTree[]): List => {
+    const l: List = Object.create(null)
+    tree.forEach((item) => {
       l[item.name] = {
         ...item,
         children: item.children ? toList(item.children) : null,
@@ -280,15 +271,16 @@ const Preview = () => {
     return err
   }
   const getObjs = async (innerPath: string[]) => {
-    await getObjsMutex.acquire()
     if (requiringPassword() && archive_pass === "") {
-      getObjsMutex.release()
       return []
     }
     if (raw_url === "") {
       const resp = await fetchMeta(pathname(), password(), archive_pass)
       if (dealWithError(resp)) {
-        getObjsMutex.release()
+        return []
+      }
+      if (resp.data.encrypted && archive_pass === "") {
+        setRequiringPassword(true)
         return []
       }
       if (resp.data.content !== null) {
@@ -310,19 +302,10 @@ const Preview = () => {
           setExtractFolder(ef)
         })
       }
-      if (resp.data.encrypted && archive_pass === "") {
-        batch(() => {
-          setRequiringPassword(true)
-          setError("")
-        })
-        getObjsMutex.release()
-        return []
-      }
     }
     if (list === null) {
       const resp = await fetchList(pathname(), password(), archive_pass, "/")
       if (dealWithError(resp)) {
-        getObjsMutex.release()
         return []
       }
       list = toList(resp.data.content)
@@ -337,7 +320,6 @@ const Preview = () => {
           "/" + innerPath.slice(0, i + 1).join("/"),
         )
         if (dealWithError(resp)) {
-          getObjsMutex.release()
           return []
         }
         l[innerPath[i]].children = toList(resp.data.content)
@@ -349,17 +331,19 @@ const Preview = () => {
       setWrongPassword(false)
       setError("")
     })
-    getObjsMutex.release()
     return Object.values(l)
   }
   const [objs, setObjs] = createSignal<Obj[]>([])
-  createEffect(() => {
-    getObjs(innerPaths()).then((ret) => setObjs(ret))
-  })
-  const refresh = () => {
-    getObjs(innerPaths()).then((ret) => setObjs(ret))
+  const refresh = async () => {
+    const path = innerPaths()
+    await getObjsMutex.acquire()
+    try {
+      setObjs(await getObjs(path))
+    } finally {
+      getObjsMutex.release()
+    }
   }
-  refresh()
+  createEffect(() => void refresh())
   const sortedObjs = () => {
     let ret = objs()
     if (orderBy()) {
@@ -391,7 +375,7 @@ const Preview = () => {
       ...obj,
       sign: sign,
       inner_path: innerPath,
-      archive: originalObj,
+      archive: { ...originalObj, raw_url },
       pass: archive_pass,
     }
   }
@@ -435,6 +419,7 @@ const Preview = () => {
     ...objStore.obj,
     inner_path: undefined,
     archive: undefined,
+    pass: undefined,
   }
   const originalRawUrl = objStore.raw_url
 

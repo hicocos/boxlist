@@ -83,6 +83,23 @@ type Remove interface {
 	Remove(ctx context.Context, obj model.Obj) error
 }
 
+// S3 counts individual objects, including folder markers. Other drivers
+// report progress per selected item.
+type RemoveProgress struct {
+	Objects   bool   `json:"objects"`
+	Scanning  bool   `json:"scanning"`
+	Total     int64  `json:"total"`
+	Deleted   int64  `json:"deleted"`
+	Failed    int64  `json:"failed"`
+	Retries   int    `json:"retries"`
+	Throttled bool   `json:"throttled"`
+	Current   string `json:"current,omitempty"`
+}
+
+type BatchRemover interface {
+	RemoveBatch(ctx context.Context, dir string, objects []model.Obj, report func(RemoveProgress)) error
+}
+
 // RemoveEmptyDir must leave a non-empty directory intact.
 type RemoveEmptyDir interface {
 	RemoveEmptyDir(ctx context.Context, obj model.Obj) error
@@ -91,6 +108,12 @@ type RemoveEmptyDir interface {
 // A directory link can be removed without removing any of its target's children.
 type DirectoryLinks interface {
 	IsDirectoryLink(obj model.Obj) (bool, error)
+}
+
+// TransferChecker detects aliases that can't be identified by mount paths.
+// Both paths are storage-relative and include the filename.
+type TransferChecker interface {
+	CheckTransfer(srcPath string, dst Driver, dstPath string) error
 }
 
 type Put interface {

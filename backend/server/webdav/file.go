@@ -28,81 +28,107 @@ func slashClean(name string) string {
 	return path.Clean(name)
 }
 
-// moveFiles moves files and/or directories from src to dst.
-// Individual item permission checks are skipped for performance reasons.
-//
-// See section 9.9.4 for when various HTTP status codes apply.
-func moveFiles(ctx context.Context, src, dst string, overwrite bool) (status int, err error) {
-	srcDir := path.Dir(src)
-	dstDir := path.Dir(dst)
-	srcName := path.Base(src)
-	dstName := path.Base(dst)
-	user := ctx.Value(conf.UserKey).(*model.User)
-	if srcDir != dstDir && !user.CanMove() {
-		return http.StatusForbidden, nil
-	}
-	if srcName != dstName && !user.CanRename() {
-		return http.StatusForbidden, nil
-	}
-	srcMeta, err := op.GetNearestMeta(srcDir)
-	if err != nil && !errors.Is(errors.Cause(err), errs.MetaNotFound) {
+func operationError(err error) (int, error) {
+	switch {
+	case errors.Is(err, errs.PermissionDenied):
+		return http.StatusForbidden, err
+	case errs.IsObjectNotFound(err):
+		return http.StatusNotFound, err
+	default:
 		return http.StatusInternalServerError, err
 	}
-	dstMeta, err := op.GetNearestMeta(dstDir)
-	if err != nil && !errors.Is(errors.Cause(err), errs.MetaNotFound) {
-		return http.StatusInternalServerError, err
-	}
-	if !common.CanWrite(user, srcMeta, srcDir) || !common.CanWrite(user, dstMeta, dstDir) {
-		return http.StatusForbidden, nil
-	}
-	if srcDir == dstDir {
-		err = fs.Rename(ctx, src, dstName)
-	} else {
-		_, err = fs.Move(context.WithValue(ctx, conf.NoTaskKey, struct{}{}), src, dstDir)
-		if err != nil {
-			return http.StatusInternalServerError, err
-		}
-		if srcName != dstName {
-			err = fs.Rename(ctx, path.Join(dstDir, srcName), dstName)
-		}
-	}
-	if err != nil {
-		return http.StatusInternalServerError, err
-	}
-	// TODO if there are no files copy, should return 204
-	return http.StatusCreated, nil
 }
 
-// copyFiles copies files and/or directories from src to dst.
-// Individual item permission checks are skipped for performance reasons.
-//
-// See section 9.8.5 for when various HTTP status codes apply.
-func copyFiles(ctx context.Context, src, dst string, overwrite bool) (status int, err error) {
-	srcDir := path.Dir(src)
-	dstDir := path.Dir(dst)
+// WebDAV names the destination resource, including its final filename.
+func transferFiles(r *http.Request, src, dst string) (int, error) {
+	ctx := r.Context()
 	user := ctx.Value(conf.UserKey).(*model.User)
-	if !user.CanCopy() {
-		return http.StatusForbidden, nil
+	moving := r.Method == "MOVE"
+	mask := model.NoCopy
+	if moving {
+		mask = 0
+		if path.Dir(src) != path.Dir(dst) {
+			if !user.CanMove() {
+				return http.StatusForbidden, errs.PermissionDenied
+			}
+			mask |= model.NoMove
+		}
+		if path.Base(src) != path.Base(dst) {
+			if !user.CanRename() {
+				return http.StatusForbidden, errs.PermissionDenied
+			}
+			mask |= model.NoRename
+		}
+		if err := common.CheckWritePath(user, src, false); err != nil {
+			return operationError(err)
+		}
+	} else if !user.CanCopy() {
+		return http.StatusForbidden, errs.PermissionDenied
 	}
-	srcMeta, err := op.GetNearestMeta(srcDir)
-	if err != nil && !errors.Is(errors.Cause(err), errs.MetaNotFound) {
-		return http.StatusInternalServerError, err
+	password, _ := ctx.Value(conf.MetaPassKey).(string)
+	for _, name := range []string{path.Dir(src), src} {
+		meta, err := op.GetNearestMeta(name)
+		if err != nil && !errors.Is(err, errs.MetaNotFound) {
+			return operationError(err)
+		}
+		if !common.CanAccess(user, meta, name, password) {
+			return http.StatusForbidden, errs.PermissionDenied
+		}
 	}
-	if !common.CanRead(user, srcMeta, srcDir) {
-		return http.StatusForbidden, nil
+	if err := common.CheckWritePath(user, dst, false); err != nil {
+		return operationError(err)
 	}
-	dstMeta, err := op.GetNearestMeta(dstDir)
-	if err != nil && !errors.Is(errors.Cause(err), errs.MetaNotFound) {
-		return http.StatusInternalServerError, err
-	}
-	if !common.CanWrite(user, dstMeta, dstDir) {
-		return http.StatusForbidden, nil
-	}
-	_, err = fs.Copy(context.WithValue(ctx, conf.NoTaskKey, struct{}{}), src, dstDir)
+	obj, err := fs.Get(ctx, src, &fs.GetArgs{NoLog: true})
 	if err != nil {
-		return http.StatusInternalServerError, err
+		return operationError(err)
 	}
-	// TODO if there are no files copy, should return 204
+	if model.ObjHasMask(obj, mask|model.Virtual) {
+		return http.StatusForbidden, errs.PermissionDenied
+	}
+	shallow := !moving && obj.IsDir() && r.Header.Get("Depth") == "0"
+	if obj.IsDir() && !shallow {
+		if err := common.CheckDescendantAccess(user, src, common.CanRead); err != nil {
+			return operationError(err)
+		}
+	}
+	parent, err := fs.Get(ctx, path.Dir(dst), &fs.GetArgs{NoLog: true})
+	if err != nil && !errs.IsObjectNotFound(err) {
+		return operationError(err)
+	}
+	if parent == nil || !parent.IsDir() {
+		return http.StatusConflict, errInvalidDestination
+	}
+	if model.ObjHasMask(parent, model.NoWrite) {
+		return http.StatusForbidden, errs.PermissionDenied
+	}
+	target, err := fs.Get(ctx, dst, &fs.GetArgs{NoLog: true})
+	if err != nil && !errs.IsObjectNotFound(err) {
+		return operationError(err)
+	}
+	if target != nil {
+		if model.ObjHasMask(target, model.NoWrite|model.Virtual) {
+			return http.StatusForbidden, errs.PermissionDenied
+		}
+		if r.Header.Get("Overwrite") == "F" {
+			return http.StatusPreconditionFailed, nil
+		}
+		// Directory transfers merge children on some providers. Never
+		// silently merge or delete an existing collection to replace it.
+		if obj.IsDir() || target.IsDir() {
+			return http.StatusConflict, errInvalidDestination
+		}
+	}
+	if shallow {
+		err = fs.MakeDir(ctx, dst)
+	} else {
+		err = fs.TransferTo(ctx, src, dst, moving)
+	}
+	if err != nil {
+		return operationError(err)
+	}
+	if target != nil {
+		return http.StatusNoContent, nil
+	}
 	return http.StatusCreated, nil
 }
 

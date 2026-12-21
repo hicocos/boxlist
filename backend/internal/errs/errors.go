@@ -27,6 +27,7 @@ var (
 	WrongShareCode  = errors.New("wrong share code")
 	InvalidSharing  = errors.New("invalid sharing")
 	SharingNotFound = errors.New("sharing not found")
+	SharingIDTaken  = errors.New("share ID already exists")
 )
 
 // NewErr wrap constant error with an extra message

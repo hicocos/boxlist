@@ -3,11 +3,21 @@ import {
   bus,
   handleResp,
   makeTemplateData,
-  matchTemplate,
+  newShare,
+  notify,
+  pathJoin,
   r,
   randomPwd,
 } from "~/utils"
-import { batch, createSignal, Match, onCleanup, Switch } from "solid-js"
+import {
+  batch,
+  createResource,
+  createSignal,
+  Match,
+  onCleanup,
+  Show,
+  Switch,
+} from "solid-js"
 import {
   Button,
   createDisclosure,
@@ -34,37 +44,32 @@ import {
   ShareInfo,
 } from "~/types"
 import { createStore } from "solid-js/store"
-import { getSetting, me, selectedObjs } from "~/store"
+import { getSetting, me, selectedObjs, userCan } from "~/store"
 import { TbRefresh } from "solid-icons/tb"
-import { SelectOptions, MultiPathInput } from "~/components"
+import { SelectOptions } from "~/components"
 import { createShareExpiration, ShareExpiration } from "~/components/ShareExpiration"
 
 export const Share = () => {
   const t = useT()
   const [link, setLink] = createSignal("")
-  const { pathname } = useRouter()
+  const { pathname, isShare } = useRouter()
   const handler = (name: string) => {
-    if (name === "share") {
+    if (
+      name === "share" &&
+      userCan("share") &&
+      !isShare() &&
+      selectedObjs().length
+    ) {
       batch(() => {
         setLink("")
         expiration.reset()
-        const paths = selectedObjs().map((obj) => {
-          const split =
-            pathname().endsWith("/") || obj.name.startsWith("/") ? "" : "/"
-          return `${me().base_path}${pathname()}${split}${obj.name}`
-        })
-        setShare({
-          files: paths,
-          expires: null,
-          pwd: "",
-          max_accessed: 0,
-          order_by: OrderBy.None,
-          order_direction: OrderDirection.None,
-          extract_folder: ExtractFolder.None,
-          remark: "",
-          readme: "",
-          header: "",
-        } as ShareType)
+        setShare(
+          newShare(
+            selectedObjs().map((obj) =>
+              pathJoin(me().base_path, pathname(), obj.name),
+            ),
+          ),
+        )
       })
       onOpen()
     }
@@ -74,9 +79,17 @@ export const Share = () => {
     bus.off("tool", handler)
   })
   const { isOpen, onOpen, onClose } = createDisclosure()
+  // Load the summary renderer before creating a share so a failed chunk
+  // cannot leave a successfully created share without its link.
+  const [templates] = createResource(isOpen, () =>
+    import("~/utils/share-template").catch((error) => {
+      notify.error(error.message)
+      return undefined
+    }),
+  )
   const { copy } = useUtil()
   const expiration = createShareExpiration()
-  const [share, setShare] = createStore<ShareType>({} as ShareType)
+  const [share, setShare] = createStore<ShareType>(newShare())
   const [okLoading, ok] = useFetch((): PResp<ShareInfo> => {
     return r.post(`/share/create`, share)
   })
@@ -94,7 +107,11 @@ export const Share = () => {
       }}
     >
       <ModalOverlay />
-      <ModalContent>
+      <ModalContent
+        maxW="calc(100vw - 24px)"
+        maxH="calc(100dvh - 32px)"
+        my="$4"
+      >
         <ModalHeader>{t("home.toolbar.share")}</ModalHeader>
         <Switch
           fallback={
@@ -119,18 +136,19 @@ export const Share = () => {
           }
         >
           <Match when={link() === ""}>
-            <ModalBody>
+            <ModalBody overflowY="auto">
               <VStack spacing="$1" alignItems="flex-start">
-                <Text size="sm">{t("shares.id")}</Text>
-                <Input
-                  size="sm"
-                  value={share.id ?? ""}
-                  maxLength={64}
-                  placeholder={t("shares.id_placeholder")}
-                  onInput={(e) => {
-                    setShare("id", e.currentTarget.value)
-                  }}
-                />
+                <Show when={userCan("customize_share_id")}>
+                  <Text size="sm">{t("shares.id")}</Text>
+                  <Input
+                    size="sm"
+                    aria-label={t("shares.id")}
+                    value={share.id ?? ""}
+                    maxLength={64}
+                    placeholder={t("shares.id_placeholder")}
+                    onInput={(e) => setShare("id", e.currentTarget.value)}
+                  />
+                </Show>
                 <Text size="sm">{t("shares.remark")}</Text>
                 <Textarea
                   size="sm"
@@ -204,6 +222,7 @@ export const Share = () => {
                 <HStack spacing="$1" w="$full">
                   <Input
                     size="sm"
+                    aria-label={t("shares.pwd")}
                     value={share.pwd}
                     onInput={(e) => {
                       setShare("pwd", e.currentTarget.value)
@@ -223,11 +242,16 @@ export const Share = () => {
                 <Input
                   type="number"
                   size="sm"
+                  aria-label={t("shares.max_accessed")}
+                  min={0}
                   value={share.max_accessed}
                   onInput={(e) => {
-                    setShare("max_accessed", parseInt(e.currentTarget.value))
+                    setShare("max_accessed", Number(e.currentTarget.value))
                   }}
                 />
+                <Text size="xs" color="$neutral11">
+                  {t("shares.access_hint")}
+                </Text>
                 <ShareExpiration state={expiration} action="confirm" />
                 <Text size="sm">{t("shares.readme")}</Text>
                 <Textarea
@@ -253,18 +277,31 @@ export const Share = () => {
               </Button>
               <Button
                 colorScheme="info"
-                disabled={expiration.error()}
-                loading={okLoading()}
+                disabled={
+                  templates.loading ||
+                  !templates() ||
+                  okLoading() ||
+                  expiration.error() ||
+                  !Number.isSafeInteger(share.max_accessed) ||
+                  share.max_accessed < 0
+                }
+                loading={templates.loading || okLoading()}
                 onClick={async () => {
+                  const renderer = templates()
+                  if (!renderer) return
                   const expires = expiration.resolve()
                   if (expires === undefined) return
                   setShare("expires", expires)
                   const resp = await ok()
+                  if (resp.code === 409) {
+                    notify.error(t("shares.id_taken"))
+                    return
+                  }
                   handleResp(resp, (data) => {
                     const templateData = makeTemplateData(data, {
                       site_title: getSetting("site_title"),
                     })
-                    const msg = matchTemplate(
+                    const msg = renderer.matchTemplate(
                       getSetting("share_summary_content"),
                       templateData,
                     )

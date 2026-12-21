@@ -217,6 +217,11 @@ func verifyAndRemove(ctx context.Context, srcStorage, dstStorage driver.Driver, 
 	if record.id != "" && record.id != srcObj.GetID() {
 		return true, fmt.Errorf("source [%s] was replaced after transfer", srcPath)
 	}
+	// A link or mount may have changed since the copy. Never remove the
+	// source when both names now refer to the same object.
+	if err := op.CheckTransfer(srcStorage, srcPath, dstStorage, dstObjPath); err != nil {
+		return true, err
+	}
 	if !record.dir {
 		if (!record.modified.IsZero() && !record.modified.Equal(srcObj.ModTime())) || !record.matchesFile(srcObj) || !record.matchesFile(dstObj) {
 			return true, fmt.Errorf("source [%s] or destination [%s] changed after transfer", srcPath, dstObjPath)

@@ -15,14 +15,15 @@ import {
   Text,
   VStack,
 } from "@hope-ui/solid"
-import { createSignal, For, Show } from "solid-js"
+import { For, Show } from "solid-js"
 import { useT, useFetch } from "~/hooks"
-import { PEmptyResp } from "~/types"
+import { PEmptyResp, TaskInfo } from "~/types"
 import { handleResp, notify, r } from "~/utils"
 import { TaskAttribute, TaskLocalSetter, TasksProps } from "./Tasks"
 import { me } from "~/store"
+import { uxText } from "~/utils/ux"
 
-enum TaskStateEnum {
+export enum TaskStateEnum {
   Pending,
   Running,
   Succeeded,
@@ -82,20 +83,18 @@ export type TaskOrderBy = "name" | "creator" | "state" | "progress"
 export interface TaskCol {
   name: TaskOrderBy | "speed" | "operation"
   textAlign: "left" | "right" | "center"
-  w: any
 }
 
 export const cols: TaskCol[] = [
   {
     name: "name",
     textAlign: "left",
-    w: me().role === 2 ? "calc(100% - 660px)" : "calc(100% - 560px)",
   },
-  { name: "creator", textAlign: "center", w: me().role === 2 ? "100px" : "0" },
-  { name: "state", textAlign: "center", w: "100px" },
-  { name: "progress", textAlign: "left", w: "140px" },
-  { name: "speed", textAlign: "center", w: "100px" },
-  { name: "operation", textAlign: "right", w: "220px" },
+  { name: "creator", textAlign: "center" },
+  { name: "state", textAlign: "center" },
+  { name: "progress", textAlign: "left" },
+  { name: "speed", textAlign: "center" },
+  { name: "operation", textAlign: "right" },
 ]
 
 export interface TaskLocal {
@@ -114,20 +113,32 @@ const getTimeStr = (millisecond: number) => {
   return `${toTimeNumber(hour)}:${toTimeNumber(min)}:${toTimeNumber(sec)}`
 }
 
+export const isRetryable = (task: TaskInfo) =>
+  task.can_retry ?? task.state === TaskStateEnum.Failed
+
+const taskSteps: Record<string, string> = {
+  "getting src object": "source",
+  "src object is dir, listing objs": "list",
+  "getting src object link": "link",
+  "walking and decompressing": "decompress",
+  uploading: "upload",
+}
+
 export const Task = (props: TaskAttribute & TasksProps & TaskLocalSetter) => {
   const t = useT()
+  const step = taskSteps[props.status]
   const operateName = props.done === "undone" ? "cancel" : "delete"
-  const canRetry =
-    props.done === "done" &&
-    (props.state === TaskStateEnum.Failed ||
-      props.state === TaskStateEnum.Canceled)
+  const canRetry = props.canRetry && props.done === "done" && isRetryable(props)
+  const progress =
+    props.state === TaskStateEnum.Succeeded
+      ? 100
+      : Math.min(100, Math.max(0, props.progress))
   const [operateLoading, operate] = useFetch((): PEmptyResp =>
     r.post(`/task/${props.type}/${operateName}?tid=${props.id}`),
   )
   const [retryLoading, retry] = useFetch((): PEmptyResp =>
     r.post(`/task/${props.type}/retry?tid=${props.id}`),
   )
-  const [deleted, setDeleted] = createSignal(false)
   const matches: RegExpMatchArray | null = props.name.match(
     props.nameAnalyzer.regex,
   )
@@ -141,6 +152,7 @@ export const Task = (props: TaskAttribute & TasksProps & TaskLocalSetter) => {
       : new Date(props.end_time).getTime()
   let speedText = "-"
   const parseSpeedText = (timeDelta: number, lengthDelta: number) => {
+    if (timeDelta <= 0 || lengthDelta < 0) return "-"
     let delta = lengthDelta / timeDelta
     const units = ["B/s", "KiB/s", "MiB/s", "GiB/s", "TiB/s", "PiB/s", "EiB/s"]
     const k = 1024
@@ -151,14 +163,14 @@ export const Task = (props: TaskAttribute & TasksProps & TaskLocalSetter) => {
     }
     return `${delta.toFixed(2)} ${units[unit_i]}`
   }
-  if (props.done) {
+  if (props.done === "done") {
     if (
       props.start_time !== props.end_time &&
-      props.progress > 0 &&
+      progress > 0 &&
       startTime !== -1
     ) {
       const timeDelta = (endTime - startTime) / 1000
-      const lengthDelta = (props.total_bytes * props.progress) / 100
+      const lengthDelta = (props.total_bytes * progress) / 100
       speedText = parseSpeedText(timeDelta, lengthDelta)
     }
   } else if (
@@ -167,15 +179,15 @@ export const Task = (props: TaskAttribute & TasksProps & TaskLocalSetter) => {
   ) {
     const timeDelta = (props.curFetchTime - props.prevFetchTime) / 1000
     const lengthDelta =
-      ((props.progress - props.prevProgress) * props.total_bytes) / 100
+      ((progress - props.prevProgress) * props.total_bytes) / 100
     speedText = parseSpeedText(timeDelta, lengthDelta)
   }
   return (
-    <Show when={!deleted()}>
-      <HStack w="$full" p="$2">
-        <HStack w={cols[0].w} spacing="$1">
+    <>
+      <div class="task-row">
+        <HStack class="task-name" spacing="$1">
           <Checkbox
-            // colorScheme="neutral"
+            aria-label={title}
             on:click={(e: MouseEvent) => {
               e.stopPropagation()
             }}
@@ -189,6 +201,7 @@ export const Task = (props: TaskAttribute & TasksProps & TaskLocalSetter) => {
           />
           <Heading
             size="sm"
+            title={title}
             css={{
               whiteSpace: "nowrap",
               overflow: "hidden",
@@ -199,25 +212,28 @@ export const Task = (props: TaskAttribute & TasksProps & TaskLocalSetter) => {
           </Heading>
         </HStack>
         <Show when={me().role === 2}>
-          <Center w={cols[1].w}>
+          <Center class="task-creator">
             <Creator name={props.creator} role={props.creator_role} />
           </Center>
         </Show>
-        <Center w={cols[2].w}>
+        <Center class="task-state">
           <TaskState state={props.state} />
         </Center>
-        <Progress
-          w={cols[3].w}
-          trackColor="$info3"
-          rounded="$full"
-          size="sm"
-          value={props.progress}
-          mr="$1"
-        >
-          <ProgressIndicator color="$info8" rounded="$md" />
-          {/* <ProgressLabel /> */}
-        </Progress>
-        <Center w={cols[1].w}>
+        <div class="task-progress">
+          <Progress
+            w="$full"
+            aria-label={t("tasks.attr.progress")}
+            trackColor="$info3"
+            rounded="$full"
+            size="sm"
+            value={progress}
+            mr="$1"
+          >
+            <ProgressIndicator color="$info8" rounded="$md" />
+          </Progress>
+          <span>{Math.round(progress * 10) / 10}%</span>
+        </div>
+        <Center class="task-speed">
           <Text
             size="sm"
             css={{
@@ -229,19 +245,18 @@ export const Task = (props: TaskAttribute & TasksProps & TaskLocalSetter) => {
             {speedText}
           </Text>
         </Center>
-        <Flex w={cols[5].w} gap="$1">
+        <Flex class="task-actions" gap="$1">
           <Spacer />
-          <Show when={props.canRetry}>
+          <Show when={canRetry}>
             <Button
               size="sm"
-              disabled={!canRetry}
-              display={canRetry ? "block" : "none"}
+              disabled={operateLoading()}
               loading={retryLoading()}
               onClick={async () => {
                 const resp = await retry()
                 handleResp(resp, () => {
                   notify.info(t("tasks.retry"))
-                  setDeleted(true)
+                  props.onChanged()
                 })
               }}
             >
@@ -252,11 +267,20 @@ export const Task = (props: TaskAttribute & TasksProps & TaskLocalSetter) => {
             size="sm"
             colorScheme="danger"
             loading={operateLoading()}
+            disabled={retryLoading() || props.state === TaskStateEnum.Canceling}
             onClick={async () => {
               const resp = await operate()
               handleResp(resp, () => {
-                notify.success(t("global.delete_success"))
-                setDeleted(true)
+                if (operateName === "cancel")
+                  notify.info(
+                    uxText(
+                      "已请求取消任务",
+                      "Cancellation requested",
+                      "已要求取消任務",
+                    ),
+                  )
+                else notify.success(t("global.delete_success"))
+                props.onChanged()
               })
             }}
           >
@@ -265,6 +289,7 @@ export const Task = (props: TaskAttribute & TasksProps & TaskLocalSetter) => {
           <Button
             size="sm"
             colorScheme="neutral"
+            aria-expanded={props.local.expanded}
             onClick={() => {
               props.setLocal({
                 selected: props.local.selected,
@@ -275,7 +300,7 @@ export const Task = (props: TaskAttribute & TasksProps & TaskLocalSetter) => {
             {props.local.expanded ? t(`tasks.fold`) : t(`tasks.expand`)}
           </Button>
         </Flex>
-      </HStack>
+      </div>
       <Show when={props.local.expanded}>
         <VStack
           css={{ wordBreak: "break-all", fontSize: "0.8em" }}
@@ -284,20 +309,21 @@ export const Task = (props: TaskAttribute & TasksProps & TaskLocalSetter) => {
           pr="$2"
         >
           <Grid
-            templateColumns="min-content 1fr"
+            class="task-details"
+            templateColumns="min-content minmax(0, 1fr)"
             w="$full"
             columnGap="$4"
             mb="$2"
           >
             <Show when={startTime !== -1}>
               <GridItem
-                color="$neutral9"
+                color="$neutral11"
                 textAlign="right"
                 css={{ whiteSpace: "nowrap" }}
               >
                 {t(`tasks.attr.time_elapsed`)}
               </GridItem>
-              <GridItem color="$neutral9">
+              <GridItem color="$neutral11">
                 {getTimeStr(endTime - startTime)}
               </GridItem>
             </Show>
@@ -306,28 +332,36 @@ export const Task = (props: TaskAttribute & TasksProps & TaskLocalSetter) => {
                 {(entry) => {
                   const value = entry[1](matches as RegExpMatchArray)
                   return value === undefined ? null : (
-                    <Show when={entry[1] !== undefined}>
+                    <>
                       <GridItem
-                        color="$neutral9"
+                        color="$neutral11"
                         textAlign="right"
                         css={{ whiteSpace: "nowrap" }}
                       >
                         {entry[0]}
                       </GridItem>
-                      <GridItem color="$neutral9">{value}</GridItem>
-                    </Show>
+                      <GridItem color="$neutral11">{value}</GridItem>
+                    </>
                   )
                 }}
               </For>
             </Show>
-            <GridItem
-              color="$neutral9"
-              textAlign="right"
-              css={{ whiteSpace: "nowrap" }}
-            >
-              {t(`tasks.attr.status`)}
-            </GridItem>
-            <GridItem color="$neutral9">{props.status}</GridItem>
+            <Show when={props.status}>
+              <GridItem
+                color="$neutral11"
+                textAlign="right"
+                css={{ whiteSpace: "nowrap" }}
+              >
+                {t(
+                  props.done === "done"
+                    ? "tasks.attr.last_step"
+                    : "tasks.attr.status",
+                )}
+              </GridItem>
+              <GridItem color="$neutral11">
+                {step ? t("tasks.steps." + step) : props.status}
+              </GridItem>
+            </Show>
             <Show when={props.error}>
               <GridItem
                 color="$danger9"
@@ -342,6 +376,6 @@ export const Task = (props: TaskAttribute & TasksProps & TaskLocalSetter) => {
           <Divider />
         </VStack>
       </Show>
-    </Show>
+    </>
   )
 }

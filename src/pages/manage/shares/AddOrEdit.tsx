@@ -1,13 +1,13 @@
 import { useFetch, useRouter, useT } from "~/hooks"
-import { PResp, Share, ShareInfo, ShareUpdate, Type } from "~/types"
-import { handleResp, notify, r, randomPwd } from "~/utils"
+import { PResp, ShareInfo, ShareUpdate, Type } from "~/types"
+import { handleResp, newShare, notify, r, randomPwd } from "~/utils"
 import { createStore } from "solid-js/store"
 import { Button, Heading } from "@hope-ui/solid"
 import { MaybeLoading } from "~/components"
 import { ResponsiveGrid } from "../common/ResponsiveGrid"
 import { batch, createSignal, Show } from "solid-js"
 import { Item } from "./Item"
-import { me } from "~/store"
+import { me, userCan } from "~/store"
 import { createShareExpiration, ShareExpiration } from "~/components/ShareExpiration"
 
 const AddOrEdit = () => {
@@ -18,18 +18,27 @@ const AddOrEdit = () => {
     (): PResp<ShareInfo> => r.get(`/share/get?id=${id}`),
     true,
   )
-  const [share, setShare] = createStore<Share | ShareUpdate>({} as Share)
+  const [share, setShare] = createStore<ShareUpdate>({
+    ...newShare(),
+    id: "",
+    accessed: 0,
+  })
   const [files, setFiles] = createSignal("")
-  const [filesValid, setFilesValid] = createSignal(false)
+  const filesValid = () => share.files.length > 0
+  const validCount = (value: number) =>
+    Number.isSafeInteger(value) && value >= 0
   const expiration = createShareExpiration()
   const initEdit = async () => {
     const shareResp = await loadShare()
     handleResp(shareResp, (shareData) => {
       batch(() => {
-        setShare(shareData as ShareUpdate)
+        setShare({
+          ...shareData,
+          order_direction:
+            shareData.order_direction.toLowerCase() as ShareInfo["order_direction"],
+        })
         setFiles(shareData.files.join("\n"))
         expiration.reset(shareData.expires)
-        setFilesValid(true)
       })
     })
   }
@@ -45,15 +54,16 @@ const AddOrEdit = () => {
       <ResponsiveGrid>
         <Item
           name="id"
+          readonly={!userCan("customize_share_id")}
           type={Type.String}
-          value={id ? ((share as ShareUpdate).new_id ?? id) : (share.id ?? "")}
+          value={id ? (share.new_id ?? id) : (share.id ?? "")}
           valid
           placeholder={id ? id : t("shares.id_placeholder")}
           onChange={(v) => {
             if (id) {
-              setShare({ ...share, new_id: v } as any)
+              setShare("new_id", v)
             } else {
-              setShare({ ...share, id: v } as any)
+              setShare("id", v)
             }
           }}
         />
@@ -66,8 +76,10 @@ const AddOrEdit = () => {
           required
           onChange={(f) => {
             setFiles(f)
-            setFilesValid(f.length > 0)
-            setShare("files", f.split("\n"))
+            const paths = f
+              .split(/\r?\n/)
+              .filter((path) => path.trim().length > 0)
+            setShare("files", paths)
           }}
         />
         <Item
@@ -123,7 +135,7 @@ const AddOrEdit = () => {
           name="max_accessed"
           type={Type.Number}
           value={share.max_accessed}
-          valid
+          valid={validCount(share.max_accessed)}
           onChange={(m) => {
             setShare("max_accessed", m)
           }}
@@ -132,10 +144,10 @@ const AddOrEdit = () => {
           <Item
             name="accessed"
             type={Type.Number}
-            value={(share as ShareUpdate).accessed}
-            valid
+            value={share.accessed}
+            valid={validCount(share.accessed)}
             onChange={(a) => {
-              setShare({ ...share, accessed: a })
+              setShare("accessed", a)
             }}
           />
         </Show>
@@ -161,25 +173,26 @@ const AddOrEdit = () => {
       </ResponsiveGrid>
       <Button
         mt="$2"
-        disabled={!filesValid() || expiration.error()}
+        disabled={
+          !filesValid() ||
+          !validCount(share.max_accessed) ||
+          !validCount(share.accessed) ||
+          expiration.error()
+        }
         loading={okLoading()}
         onClick={async () => {
           const expires = expiration.resolve()
           if (expires === undefined) return
           setShare("expires", expires)
           const resp = await ok()
-          handleResp(
-            resp,
-            () => {
-              notify.success(t("global.save_success"))
-              to("/@manage/shares", false, { replace: true })
-            },
-            (_msg, _code) => {
-              if (resp.data.id) {
-                to(`/@manage/shares/edit/${resp.data.id}`)
-              }
-            },
-          )
+          if (resp.code === 409) {
+            notify.error(t("shares.id_taken"))
+            return
+          }
+          handleResp(resp, () => {
+            notify.success(t("global.save_success"))
+            to("/@manage/shares", false, { replace: true })
+          })
         }}
       >
         {t(`global.${id ? "save" : "add"}`)}

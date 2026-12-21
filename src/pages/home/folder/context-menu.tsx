@@ -1,26 +1,31 @@
-import { Menu, Item, Submenu, useContextMenu } from "solid-contextmenu"
-import { useCopyLink, useDownload, useLink, useRouter, useT } from "~/hooks"
+import { Menu, Item, Submenu } from "solid-contextmenu"
+import { useDismissContextMenu } from "./helper"
+import {
+  canPackageDownload,
+  useCopyLink,
+  useDownload,
+  useLink,
+  useRouter,
+  useT,
+} from "~/hooks"
 import "solid-contextmenu/dist/style.css"
 import { HStack, Icon, Text, useColorMode, Image } from "@hope-ui/solid"
-import { operations } from "../toolbar/operations"
-import { createMemo, For, onCleanup, onMount, Show } from "solid-js"
+import { canUseSelectionAction, operations } from "../toolbar/operations"
+import { createMemo, For, Show } from "solid-js"
 import { bus, convertURL, joinBase, notify, torrentParse } from "~/utils"
 import { uxText } from "~/utils/ux"
-import { ObjType, UserMethods } from "~/types"
+import { ObjType } from "~/types"
 import {
-  getSettingBool,
   haveSelected,
-  me,
   objStore,
   oneChecked,
   selectedObjs,
   userCan,
 } from "~/store"
-import { players } from "../previews/video_box"
+import { players } from "../previews/players"
 import { getPreviews } from "../previews"
 import { BsPlayCircleFill } from "solid-icons/bs"
 import { FiExternalLink } from "solid-icons/fi"
-import { isArchive } from "~/store/archive"
 import axios from "axios"
 
 const ItemContent = (props: { name: string }) => {
@@ -44,24 +49,9 @@ export const ContextMenu = () => {
   const { copySelectedRawLink, copySelectedPreviewPage } = useCopyLink()
   const { batchDownloadSelected, sendToAria2, playlistDownloadSelected } =
     useDownload()
-  const canPackageDownload = () => {
-    return UserMethods.is_admin(me()) || getSettingBool("package_download")
-  }
   const { rawLink } = useLink()
   const { isShare, pushHref, to } = useRouter()
-  const { hideAll } = useContextMenu()
-  onMount(() => {
-    const hideMenu = () => hideAll()
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") hideAll()
-    }
-    bus.on("tool", hideMenu)
-    document.addEventListener("keydown", onKeyDown, true)
-    onCleanup(() => {
-      bus.off("tool", hideMenu)
-      document.removeEventListener("keydown", onKeyDown, true)
-    })
-  })
+  useDismissContextMenu()
   const openWithPreviews = createMemo(() => {
     const objs = selectedObjs()
     if (objs.length !== 1) return []
@@ -95,7 +85,7 @@ export const ContextMenu = () => {
       <For each={["rename", "move", "copy", "delete"] as const}>
         {(name) => (
           <Item
-            hidden={!userCan(name) || !objStore.write || isShare()}
+            hidden={() => isShare() || !canUseSelectionAction(name)}
             onClick={() => {
               bus.emit("tool", name)
             }}
@@ -113,15 +103,7 @@ export const ContextMenu = () => {
         <ItemContent name="share" />
       </Item>
       <Item
-        hidden={() => {
-          return (
-            isShare() ||
-            !userCan("decompress") ||
-            !objStore.write ||
-            selectedObjs().some((o) => o.is_dir) ||
-            selectedObjs().some((o) => !isArchive(o.name))
-          )
-        }}
+        hidden={() => isShare() || !canUseSelectionAction("decompress")}
         onClick={() => {
           bus.emit("tool", "decompress")
         }}
@@ -197,19 +179,7 @@ export const ContextMenu = () => {
         >
           <ItemContent name="copy_link" />
         </Item>
-        <Item
-          onClick={({ props }) => {
-            if (props.is_dir) {
-              if (!canPackageDownload()) {
-                notify.warning(t("home.toolbar.package_download_disabled"))
-                return
-              }
-              bus.emit("tool", "package_download")
-            } else {
-              batchDownloadSelected()
-            }
-          }}
-        >
+        <Item onClick={batchDownloadSelected}>
           <ItemContent name="download" />
         </Item>
         <Submenu
@@ -269,11 +239,7 @@ export const ContextMenu = () => {
           <Item onClick={batchDownloadSelected}>
             {t("home.toolbar.batch_download")}
           </Item>
-          <Show
-            when={
-              UserMethods.is_admin(me()) || getSettingBool("package_download")
-            }
-          >
+          <Show when={canPackageDownload()}>
             <Item onClick={() => bus.emit("tool", "package_download")}>
               {t("home.toolbar.package_download")}
             </Item>

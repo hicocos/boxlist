@@ -87,7 +87,7 @@ type ObjWithProvider interface {
 }
 
 func SortFiles(objs []Obj, orderBy, orderDirection string) {
-	desc := orderDirection == "desc"
+	desc := strings.EqualFold(orderDirection, "desc")
 	switch orderBy {
 	case "name":
 		slices.SortFunc(objs, func(a, b Obj) int {

@@ -155,7 +155,7 @@
     "send_aria2": "發送到 Aria2",
     "aria2_not_set": "請設置 Aria2 RPC URL",
     "send_aria2_success": "成功發送到 Aria2",
-    "pre_package_download-tips": "在瀏覽器中使用 StreamSaver 替代服務器進行包下載時，需要相應存儲服務支持 CORS，不支持的存儲將會導致下載失敗。",
+    "pre_package_download-tips": "瀏覽器會將所選內容打包成 ZIP。請保持頁面開啟，跨網域下載需要儲存服務支援 CORS。",
     "package_download-tips": "正在下載，請稍候不要關閉頁面",
     "playlist_download": "播放列表下載",
     "upload": "上傳",
@@ -174,7 +174,7 @@
     "sequential_renaming_desc": "新的文件名將會附加一個起始數值，並按順序從起始值開始每次加 1 進行顯示。請在首行輸入新文件名，第二行輸入起始數值。支持使用 {number} 佔位符。",
     "sequential_renaming_input3_placeholder": "前導零填充寬度（可選）",
     "find_replace": "查找並替換",
-    "find_replace_desc": "查找並替換"
+    "find_replace_desc": "只替換每個名稱中首次符合的文字。替換內容按原文保留。"
   },
   "upload": {
     "add_as_task": "添加為任務",
@@ -257,6 +257,7 @@
     }
   },
   "package_download": {
+    "empty": "所選項目中沒有可下載的檔案",
     "current_status": "當前狀態",
     "initializing": "正在初始化",
     "fetching_struct": "正在獲取文件夾結構",
@@ -281,6 +282,13 @@
   "fetching_settings_failed": "獲取設置失敗： ",
   "get_current_user_failed": "獲取當前用户失敗：",
   "Loading storage, please wait": "正在加載儲存，請稍候",
+  "transfer": {
+    "copy": "已複製 {{count}} 項",
+    "move": "已移動 {{count}} 項",
+    "skipped": "已略過 {{count}} 項",
+    "removed_empty": "已移除 {{count}} 個空資料夾",
+    "changed": "目錄或權限已變更，請重新選取。"
+  },
   "conflict_policy": {
     "cancel_if_exists": "如果文件存在則取消",
     "overwrite_existing": "覆蓋現有文件",

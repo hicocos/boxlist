@@ -54,6 +54,9 @@ func (cm *CacheManager) deleteDirectoryTree(key string) {
 		}
 		dirCache.mu.RUnlock()
 		for _, obj := range objs {
+			if obj == nil { // unpublished removal
+				continue
+			}
 			if obj.IsDir() {
 				cm.deleteDirectoryTree(stdpath.Join(key, obj.GetName()))
 			} else {
@@ -165,6 +168,8 @@ type directoryCache struct {
 	mu         sync.RWMutex
 	objs       []model.Obj
 	dirtyFlags uint8
+	byName     map[string]int
+	lookups    int
 }
 
 const (
@@ -174,6 +179,62 @@ const (
 
 func newDirectoryCache(objs []model.Obj) *directoryCache {
 	return &directoryCache{objs: objs}
+}
+
+// Most folders are listed once. Build an index only for repeated lookups or
+// a batch of edits, where publishing and sorting on every Get is costly.
+func (dc *directoryCache) getObject(meta driver.Meta, name string) model.Obj {
+	dc.mu.Lock()
+	if dc.byName == nil {
+		dc.lookups++
+		if dc.lookups == 8 || dc.dirtyFlags != 0 {
+			dc.indexNames()
+		}
+	}
+	if dc.byName != nil {
+		var obj model.Obj
+		if i, ok := dc.byName[name]; ok {
+			obj = dc.objs[i]
+		}
+		dc.mu.Unlock()
+		return obj
+	}
+	dc.mu.Unlock()
+	for _, obj := range dc.GetSortedObjects(meta) {
+		if obj.GetName() == name {
+			return obj
+		}
+	}
+	return nil
+}
+
+func (dc *directoryCache) indexNames() {
+	index := make(map[string]int, len(dc.objs))
+	for i, obj := range dc.objs {
+		if obj == nil {
+			continue
+		}
+		name := obj.GetName()
+		if _, duplicate := index[name]; duplicate {
+			// Duplicate display names must use the first entry in sorted order.
+			return
+		}
+		index[name] = i
+	}
+	dc.byName = index
+}
+
+func (dc *directoryCache) find(name string) (int, bool) {
+	if dc.byName != nil {
+		i, ok := dc.byName[name]
+		return i, ok
+	}
+	for i, obj := range dc.objs {
+		if obj != nil && obj.GetName() == name {
+			return i, true
+		}
+	}
+	return 0, false
 }
 
 // A clean slice is shared with readers, including the initial List and its
@@ -188,32 +249,41 @@ func (dc *directoryCache) beginEdit(flag uint8) {
 func (dc *directoryCache) RemoveObject(name string) {
 	dc.mu.Lock()
 	defer dc.mu.Unlock()
-	for i, obj := range dc.objs {
-		if obj.GetName() == name {
-			dc.beginEdit(dirtyRemove)
-			dc.objs = slices.Delete(dc.objs, i, i+1)
-			break
-		}
+	if i, ok := dc.find(name); ok {
+		dc.beginEdit(dirtyRemove)
+		// Keep all other positions stable until the next listing.
+		dc.objs[i] = nil
+		delete(dc.byName, name)
 	}
 }
 
 func (dc *directoryCache) UpdateObject(oldName string, newObj model.Obj) {
 	dc.mu.Lock()
 	defer dc.mu.Unlock()
+	i, replace := 0, false
 	if oldName != "" {
-		for i, obj := range dc.objs {
-			if obj.GetName() == oldName {
-				dc.beginEdit(dirtyUpdate)
-				dc.objs[i] = newObj
-				return
-			}
+		i, replace = dc.find(oldName)
+	}
+	if replace {
+		dc.beginEdit(dirtyUpdate)
+		dc.objs[i] = newObj
+		delete(dc.byName, oldName)
+	} else {
+		if dc.dirtyFlags == 0 {
+			dc.objs = slices.Clip(dc.objs) // force append to allocate its own slice
+		}
+		i = len(dc.objs)
+		dc.objs = append(dc.objs, newObj)
+		dc.dirtyFlags |= dirtyUpdate
+	}
+	if dc.byName != nil {
+		name := newObj.GetName()
+		if _, duplicate := dc.byName[name]; duplicate {
+			dc.byName = nil
+		} else {
+			dc.byName[name] = i
 		}
 	}
-	if dc.dirtyFlags == 0 {
-		dc.objs = slices.Clip(dc.objs) // force append to allocate its own slice
-	}
-	dc.objs = append(dc.objs, newObj)
-	dc.dirtyFlags |= dirtyUpdate
 }
 
 func (dc *directoryCache) GetSortedObjects(meta driver.Meta) []model.Obj {
@@ -227,6 +297,12 @@ func (dc *directoryCache) GetSortedObjects(meta driver.Meta) []model.Obj {
 	dc.mu.Lock()
 	defer dc.mu.Unlock()
 
+	if dc.dirtyFlags == 0 {
+		return dc.objs
+	}
+	if dc.dirtyFlags&dirtyRemove != 0 {
+		dc.objs = slices.DeleteFunc(dc.objs, func(obj model.Obj) bool { return obj == nil })
+	}
 	if dc.dirtyFlags&dirtyUpdate != 0 {
 		storage := meta.GetStorage()
 		if meta.Config().LocalSort {
@@ -234,6 +310,8 @@ func (dc *directoryCache) GetSortedObjects(meta driver.Meta) []model.Obj {
 		}
 		model.ExtractFolder(dc.objs, storage.ExtractFolder)
 	}
+	dc.byName = nil
+	dc.lookups = 0
 	dc.dirtyFlags = 0
 	return dc.objs
 }

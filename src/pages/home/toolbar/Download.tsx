@@ -14,9 +14,9 @@ import {
 } from "@hope-ui/solid"
 import { createSignal, lazy, onCleanup, Show, Suspense } from "solid-js"
 import { FullLoading } from "~/components"
-import { useT, useDownload } from "~/hooks"
-import { getSettingBool, me } from "~/store"
-import { UserMethods } from "~/types"
+import { canPackageDownload, useT, useDownload } from "~/hooks"
+import { selectedObjs } from "~/store"
+import type { Obj } from "~/types"
 import { bus } from "~/utils"
 import { CenterIcon } from "./Icon"
 
@@ -32,11 +32,7 @@ export const Download = () => {
         <MenuItem colorScheme={colorScheme} onSelect={batchDownloadSelected}>
           {t("home.toolbar.batch_download")}
         </MenuItem>
-        <Show
-          when={
-            UserMethods.is_admin(me()) || getSettingBool("package_download")
-          }
-        >
+        <Show when={canPackageDownload()}>
           <MenuItem
             colorScheme={colorScheme}
             onSelect={() => {
@@ -64,18 +60,21 @@ const PackageDownload = lazy(() => import("./PackageDownload"))
 
 export const PackageDownloadModal = () => {
   const t = useT()
+  const { isOpen, onOpen, onClose } = createDisclosure()
+  const [started, setStarted] = createSignal(false)
+  const [selection, setSelection] = createSignal<Obj[]>([])
   const handler = (name: string) => {
-    if (name === "package_download") {
-      if (!getSettingBool("package_download")) return
-      onOpen()
-    }
+    if (name !== "package_download" || !canPackageDownload() || isOpen()) return
+    const items = selectedObjs()
+    if (!items.length) return
+    setSelection(items.map((obj) => ({ ...obj })))
+    setStarted(false)
+    onOpen()
   }
   bus.on("tool", handler)
   onCleanup(() => {
     bus.off("tool", handler)
   })
-  const { isOpen, onOpen, onClose } = createDisclosure()
-  const [show, setShow] = createSignal("pre_tips")
   return (
     <Modal
       blockScrollOnMount={false}
@@ -83,18 +82,16 @@ export const PackageDownloadModal = () => {
       onClose={onClose}
       closeOnOverlayClick={false}
       closeOnEsc={false}
-      // size={{
-      //   "@initial": "xs",
-      //   "@md": "md",
-      // }}
     >
       <ModalOverlay />
-      <ModalContent>
+      <ModalContent maxW="calc(100vw - 24px)">
         <ModalHeader>{t("home.toolbar.package_download")}</ModalHeader>
         <Suspense fallback={<FullLoading />}>
           <Show
-            when={show() === "pre_tips"}
-            fallback={<PackageDownload onClose={onClose} />}
+            when={!isOpen() || !started()}
+            fallback={
+              <PackageDownload selection={selection()} onClose={onClose} />
+            }
           >
             <ModalBody>
               <p>{t("home.toolbar.pre_package_download-tips")}</p>
@@ -105,9 +102,8 @@ export const PackageDownloadModal = () => {
               </Button>
               <Button
                 colorScheme="info"
-                onClick={() => {
-                  setShow("package_download")
-                }}
+                disabled={!canPackageDownload()}
+                onClick={() => setStarted(true)}
               >
                 {t("global.confirm")}
               </Button>

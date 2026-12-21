@@ -246,11 +246,35 @@ func FsArchiveDecompress(c *gin.Context) {
 		common.ErrorResp(c, errs.PermissionDenied, 403)
 		return
 	}
+	if len(req.Names) == 0 {
+		common.ErrorStrResp(c, "Empty file names", 400)
+		return
+	}
 	srcPaths := make([]string, 0, len(req.Names))
+	seen := make(map[string]bool, len(req.Names))
 	for _, name := range req.Names {
+		if err := checkRelativePath(name); err != nil {
+			common.ErrorResp(c, err, 403)
+			return
+		}
+		if seen[name] {
+			continue
+		}
+		seen[name] = true
 		srcPath, err := user.JoinPath(stdpath.Join(req.SrcDir, name))
 		if err != nil {
 			common.ErrorResp(c, err, 403)
+			return
+		}
+		if !checkItemAccess(c, srcPath, common.CanRead) {
+			return
+		}
+		src, ok := lookupTarget(c, srcPath)
+		if !ok {
+			return
+		}
+		if src == nil || src.IsDir() {
+			common.ErrorStrResp(c, fmt.Sprintf("archive [%s] is missing or not a file", name), 409)
 			return
 		}
 		srcPaths = append(srcPaths, srcPath)
@@ -260,13 +284,7 @@ func FsArchiveDecompress(c *gin.Context) {
 		common.ErrorResp(c, err, 403)
 		return
 	}
-	dstMeta, err := op.GetNearestMeta(dstDir)
-	if err != nil && !errors.Is(errors.Cause(err), errs.MetaNotFound) {
-		common.ErrorResp(c, err, 500, true)
-		return
-	}
-	if !common.CanWrite(user, dstMeta, dstDir) {
-		common.ErrorResp(c, errs.PermissionDenied, 403)
+	if !checkItemAccess(c, dstDir, common.CanWrite) {
 		return
 	}
 	tasks := make([]task.TaskExtensionInfo, 0, len(srcPaths))

@@ -1,10 +1,33 @@
+import { writeFileSync } from "node:fs"
 import path from "path"
+import { gzipSync } from "node:zlib"
 import { defineConfig } from "vite"
 import solidPlugin from "vite-plugin-solid"
 import legacy from "@vitejs/plugin-legacy"
 import { dynamicBase } from "vite-plugin-dynamic-base"
 import { viteStaticCopy } from "vite-plugin-static-copy"
 import type { Plugin } from "vite"
+
+// Keep the originals for CDNs and clients that request uncompressed assets.
+function precompressAssets(): Plugin {
+  return {
+    name: "precompress-assets",
+    apply: "build",
+    enforce: "post",
+    // Vite resolves preload references after user generateBundle hooks.
+    writeBundle(options, bundle) {
+      for (const file of Object.values(bundle)) {
+        if (!/^assets\/.*\.(js|css|wasm)$/.test(file.fileName)) continue
+        const source = Buffer.from(file.type === "chunk" ? file.code : file.source)
+        if (source.length < 1024) continue
+        const compressed = gzipSync(source)
+        if (compressed.length < source.length) {
+          writeFileSync(path.join(options.dir!, file.fileName + ".gz"), compressed)
+        }
+      }
+    },
+  }
+}
 
 // vite-plugin-dynamic-base converts data-src → src in its generateBundle hook,
 // but @vitejs/plugin-legacy expects data-src on vite-legacy-polyfill so the
@@ -100,6 +123,7 @@ export default defineConfig(({ command }) => ({
           ],
         })
       : null,
+    precompressAssets(),
     fixLegacyPolyfillDataSrc(),
   ],
   base: process.env.NODE_ENV === "production" ? "/__dynamic_base__/" : "/",

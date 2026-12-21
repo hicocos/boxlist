@@ -8,6 +8,7 @@ import {
   objStore,
   shouldKeepState,
   me,
+  userCan,
 } from "~/store"
 import {
   clearHistory,
@@ -83,7 +84,7 @@ const request = async <T>(
 
 export const usePath = () => {
   let retryPassword = false
-  const { pathname, to } = useRouter()
+  const { pathname, isShare, to } = useRouter()
   const pagination = getPagination()
   const syncScope = () => {
     const scope = ensureHistoryScope()
@@ -134,7 +135,11 @@ export const usePath = () => {
       refresh: options?.refresh,
     }
     // Never retain privileged cached rows after an explicit access rejection.
-    if (kind === "permission" || kind === "password") {
+    if (
+      kind === "permission" ||
+      kind === "password" ||
+      kind === "share-unavailable"
+    ) {
       clearHistory(pathname())
       ObjStore.setSiblings("", [], 0)
       if (kind === "password") {
@@ -143,10 +148,17 @@ export const usePath = () => {
         ObjStore.setState(State.NeedPassword)
         if (retryPassword)
           notify.error(
-            uxText(
-              "目录密码不正确，请重新输入。",
-              "The directory password is incorrect. Please try again.",
-            ),
+            isShare()
+              ? uxText(
+                  "分享码不正确，请重新输入。",
+                  "Incorrect share code. Please try again.",
+                  "分享碼不正確，請重新輸入。",
+                )
+              : uxText(
+                  "目录密码不正确，请重新输入。",
+                  "The directory password is incorrect. Please try again.",
+                  "目錄密碼不正確，請重新輸入。",
+                ),
           )
         return
       }
@@ -325,6 +337,13 @@ export const usePath = () => {
       !objStore.err
     clearHistory(path)
     if (!retainList) return handlePathChange(path, target, retryPassword, force)
+    // Permission to delete or move a file doesn't imply permission to bypass
+    // the storage cache. A normal list still reflects the server's edits.
+    const refreshStorage = !!(
+      force &&
+      objStore.write &&
+      (userCan("write_content") || objStore.write_content_bypass)
+    )
     const isCurrent = begin()
     setDirectoryBusy(true)
     // Stage the whole refresh: a failed later page must not destroy the visible
@@ -351,7 +370,7 @@ export const usePath = () => {
               password(),
               requestedPage,
               pagination.type === "all" ? undefined : pagination.size,
-              force && page === 1,
+              refreshStorage && page === 1,
               token,
             ),
           )

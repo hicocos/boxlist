@@ -131,64 +131,54 @@ func (d *Local) GetAddition() driver.Additional {
 }
 
 func (d *Local) List(ctx context.Context, dir model.Obj, args model.ListArgs) ([]model.Obj, error) {
-	fullPath := dir.GetPath()
-	rawFiles, err := readDir(fullPath)
 	if d.DirectorySize && args.Refresh {
 		d.directoryMap.RecalculateDirSize()
 	}
+	return d.listDir(ctx, dir.GetPath(), args.ReqPath)
+}
+
+func (d *Local) listDirPortable(ctx context.Context, fullPath, reqPath string) ([]model.Obj, error) {
+	rawFiles, err := readDir(fullPath)
 	if err != nil {
 		return nil, err
 	}
-	var files []model.Obj
+	files := make([]model.Obj, 0, len(rawFiles))
 	for _, f := range rawFiles {
-		if d.ShowHidden || !isHidden(f, fullPath) {
-			files = append(files, d.FileInfoToObj(ctx, f, args.ReqPath, fullPath))
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		if d.ShowHidden || !isHidden(f.Name(), fullPath) {
+			files = append(files, d.FileInfoToObj(ctx, f, reqPath, fullPath))
 		}
 	}
 	return files, nil
 }
 
 func (d *Local) FileInfoToObj(ctx context.Context, f fs.FileInfo, reqPath string, fullPath string) model.Obj {
-	thumb := ""
-	if d.Thumbnail {
-		if d.supportsThumbnail(f.Name()) {
-			thumb = common.GetApiUrl(ctx) + stdpath.Join("/d", reqPath, f.Name())
-			thumb = utils.EncodePath(thumb, true)
-			thumb += "?type=thumb&sign=" + sign.Sign(stdpath.Join(reqPath, f.Name()))
-		}
+	obj := model.Object{
+		Path: filepath.Join(fullPath, f.Name()), Name: f.Name(),
+		Modified: f.ModTime(), Size: f.Size(),
+		IsFolder: f.IsDir() || isSymlinkDir(f, fullPath),
 	}
-	isFolder := f.IsDir() || isSymlinkDir(f, fullPath)
-	var size int64
-	if isFolder {
-		node, ok := d.directoryMap.Get(filepath.Join(fullPath, f.Name()))
-		if ok {
-			size = node.fileSum + node.directorySum
-		}
-	} else {
-		size = f.Size()
+	if t, err := times.Stat(obj.Path); err == nil && t.HasBirthTime() {
+		obj.Ctime = t.BirthTime()
 	}
-	var ctime time.Time
-	t, err := times.Stat(stdpath.Join(fullPath, f.Name()))
-	if err == nil {
-		if t.HasBirthTime() {
-			ctime = t.BirthTime()
-		}
-	}
+	return d.listObject(ctx, reqPath, obj)
+}
 
-	file := model.ObjThumb{
-		Object: model.Object{
-			Path:     filepath.Join(fullPath, f.Name()),
-			Name:     f.Name(),
-			Modified: f.ModTime(),
-			Size:     size,
-			IsFolder: isFolder,
-			Ctime:    ctime,
-		},
-		Thumbnail: model.Thumbnail{
-			Thumbnail: thumb,
-		},
+func (d *Local) listObject(ctx context.Context, reqPath string, obj model.Object) model.Obj {
+	if obj.IsFolder {
+		obj.Size = 0
+		if node, ok := d.directoryMap.Get(obj.Path); ok {
+			obj.Size = node.fileSum + node.directorySum
+		}
 	}
-	return &file
+	file := &model.ObjThumb{Object: obj}
+	if d.Thumbnail && d.supportsThumbnail(obj.Name) {
+		thumb := common.GetApiUrl(ctx) + stdpath.Join("/d", reqPath, obj.Name)
+		file.Thumbnail.Thumbnail = utils.EncodePath(thumb, true) + "?type=thumb&sign=" + sign.Sign(stdpath.Join(reqPath, obj.Name))
+	}
+	return file
 }
 
 func (d *Local) Get(ctx context.Context, path string) (model.Obj, error) {
@@ -357,6 +347,46 @@ func (d *Local) IsDirectoryLink(obj model.Obj) (bool, error) {
 		return false, err
 	}
 	return !info.IsDir() && isSymlinkDir(info, filepath.Dir(obj.GetPath())), nil
+}
+
+// A link or another mount can name the very same file. Copying onto it
+// and then cleaning up the source of a move would remove the only copy.
+func (d *Local) CheckTransfer(srcPath string, dst driver.Driver, dstPath string) error {
+	other, ok := dst.(*Local)
+	if !ok {
+		return nil
+	}
+	from := filepath.Join(d.GetRootPath(), srcPath)
+	to := filepath.Join(other.GetRootPath(), dstPath)
+	source, err := os.Stat(from)
+	if err != nil {
+		return err
+	}
+	target, err := os.Stat(to)
+	if err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	if target != nil && os.SameFile(source, target) {
+		return fmt.Errorf("%w: source and destination are the same file", errs.PermissionDenied)
+	}
+	if !source.IsDir() {
+		return nil
+	}
+	from, err = filepath.EvalSymlinks(from)
+	if err != nil {
+		return err
+	}
+	if target == nil {
+		to = filepath.Dir(to)
+	}
+	to, err = filepath.EvalSymlinks(to)
+	if err != nil {
+		return err
+	}
+	if utils.IsSubPath(from, to) || (target != nil && utils.IsSubPath(to, from)) {
+		return fmt.Errorf("%w: source and destination directories overlap", errs.PermissionDenied)
+	}
+	return nil
 }
 
 func (d *Local) remove(obj model.Obj, emptyOnly bool) error {

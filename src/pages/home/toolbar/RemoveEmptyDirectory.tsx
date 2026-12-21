@@ -9,20 +9,25 @@ import {
   createDisclosure,
 } from "@hope-ui/solid"
 import { useFetch, usePath, useRouter, useT } from "~/hooks"
-import {
-  bus,
-  fsRemoveEmptyDirectory,
-  handleRespWithNotifySuccess,
-} from "~/utils"
-import { onCleanup } from "solid-js"
+import { bus, fsRemoveEmptyDirectory, handleResp, notify } from "~/utils"
+import { createSignal, onCleanup } from "solid-js"
+import { clearChangedHistory, objStore, State, userCan } from "~/store"
 
 export const RemoveEmptyDirectory = () => {
   const { isOpen, onOpen, onClose } = createDisclosure()
-  const { pathname } = useRouter()
+  const { pathname, isShare } = useRouter()
+  const [source, setSource] = createSignal("")
+  const permitted = () =>
+    !isShare() &&
+    objStore.state === State.Folder &&
+    objStore.write &&
+    userCan("delete")
+  const valid = () => permitted() && pathname() === source()
   const [loading, ok] = useFetch(fsRemoveEmptyDirectory)
   const { refresh } = usePath()
   const handler = (name: string) => {
-    if (name === "removeEmptyDirectory") {
+    if (name === "removeEmptyDirectory" && permitted() && !loading()) {
+      setSource(pathname())
       onOpen()
     }
   }
@@ -46,6 +51,7 @@ export const RemoveEmptyDirectory = () => {
         <ModalHeader>{t("home.toolbar.remove_empty_directory")}</ModalHeader>
         <ModalBody>
           <p>{t("home.toolbar.remove_empty_directory-tips")}</p>
+          <p style={{ "overflow-wrap": "anywhere" }}>{source()}</p>
         </ModalBody>
         <ModalFooter display="flex" gap="$2">
           <Button onClick={onClose} colorScheme="neutral">
@@ -54,10 +60,21 @@ export const RemoveEmptyDirectory = () => {
           <Button
             colorScheme="danger"
             loading={loading()}
+            disabled={!valid()}
             onClick={async () => {
-              const resp = await ok(pathname())
-              handleRespWithNotifySuccess(resp, () => {
-                refresh()
+              if (!valid() || loading()) return
+              const dir = source()
+              const resp = await ok(dir)
+              handleResp(resp, (result) => {
+                notify.success(
+                  result
+                    ? t("home.transfer.removed_empty", {
+                        count: result.removed,
+                      })
+                    : resp.message,
+                )
+                clearChangedHistory(dir, "all")
+                if (pathname() === dir) void refresh()
                 onClose()
               })
             }}

@@ -31,14 +31,11 @@ import {
 import {
   createSignal,
   onCleanup,
-  onMount,
   Show,
   createMemo,
   createEffect,
 } from "solid-js"
 import { PResp, TorrentInfo } from "~/types"
-import bencode from "bencode"
-import crypto from "crypto-js"
 import { TorrentFileList } from "./TorrentFileList"
 
 const deletePolicies = [
@@ -54,11 +51,13 @@ type DeletePolicy = (typeof deletePolicies)[number]
 // Tab 类型
 type TabType = "link" | "bt"
 
-function utf8Decode(data: Uint8Array): string {
-  return crypto.enc.Utf8.stringify(crypto.lib.WordArray.create(data))
-}
-
-function toMagnetUrl(torrentBuffer: Uint8Array) {
+async function toMagnetUrl(torrentBuffer: Uint8Array) {
+  const [{ default: bencode }, { default: crypto }] = await Promise.all([
+    import("bencode"),
+    import("crypto-js"),
+  ])
+  const utf8Decode = (data: Uint8Array) =>
+    crypto.enc.Utf8.stringify(crypto.lib.WordArray.create(data))
   const data = bencode.decode(torrentBuffer as any)
   const infoEncode = bencode.encode(data.info) as unknown as Uint8Array
   const infoHash = crypto
@@ -101,10 +100,10 @@ export const OfflineDownloadEnhanced = () => {
 
   // 下载工具列表
   const [tools, setTools] = createSignal([] as string[])
-  const [toolsLoading, reqTool] = useFetch((path: string): PResp<string[]> => {
+  const reqTool = (path: string): PResp<string[]> => {
     const query = path ? `?path=${encodeURIComponent(path)}` : ""
     return r.get(`/public/offline_download_tools${query}`)
-  })
+  }
   const [tool, setTool] = createSignal("")
   const [deletePolicy, setDeletePolicy] = createSignal<DeletePolicy>(
     "upload_download_stream",
@@ -242,24 +241,26 @@ export const OfflineDownloadEnhanced = () => {
     }
   })
 
-  const loadTools = async (path: string) => {
-    const resp = await reqTool(path)
+  // Only the current dialog may receive a tool list or a converted torrent.
+  let dialogVersion = 0
+  const openDownload = async () => {
+    const version = ++dialogVersion
+    const currentPath = pathname()
+    setSavePath(currentPath)
+    setTools([])
+    setTool("")
+    onOpen()
+    const resp = await reqTool(currentPath)
+    if (version !== dialogVersion) return
     handleResp(resp, (data) => {
       setTools(data)
-      setTool(data[0])
+      setTool(data[0] ?? "")
     })
   }
 
-  onMount(() => loadTools(pathname()))
-
   // 监听 bus 事件
   const handler = (name: string) => {
-    if (name === "offline_download") {
-      const currentPath = pathname()
-      setSavePath(currentPath)
-      void loadTools(currentPath)
-      onOpen()
-    }
+    if (name === "offline_download") openDownload()
   }
   bus.on("tool", handler)
   onCleanup(() => {
@@ -272,9 +273,7 @@ export const OfflineDownloadEnhanced = () => {
     setTorrentInfo(data.info)
     setSelectedFiles(data.info.files.map((_, i) => i))
     setActiveTab("bt")
-    const currentPath = pathname()
-    setSavePath(currentPath)
-    onOpen()
+    openDownload()
   }
   bus.on("torrent_parsed", torrentHandler)
   onCleanup(() => {
@@ -331,13 +330,23 @@ export const OfflineDownloadEnhanced = () => {
   }
 
   const handleClose = () => {
+    dialogVersion++
     resetState()
     onClose()
   }
 
   onCleanup(() => {
+    dialogVersion++
     clearSavePathProviderTimer()
   })
+
+  const reportParseError = (err: unknown) => {
+    notificationService.show({
+      status: "danger",
+      title: t("home.toolbar.offline_download_enhanced.parse_failed"),
+      description: String(err),
+    })
+  }
 
   // 处理 torrent 文件拖拽/选择
   const handleTorrentFile = async (file: File) => {
@@ -349,23 +358,21 @@ export const OfflineDownloadEnhanced = () => {
       return
     }
 
+    const version = dialogVersion
     setParsing(true)
     try {
       const buffer = await file.arrayBuffer()
       const base64Data = arrayBufferToBase64(buffer)
 
       const resp = await torrentParse(base64Data)
+      if (version !== dialogVersion) return
       handleResp(resp, (data) => {
         setTorrentInfo(data)
         setTorrentData(base64Data)
         setSelectedFiles(data.files.map((_, i) => i))
       })
     } catch (err) {
-      notificationService.show({
-        status: "danger",
-        title: t("home.toolbar.offline_download_enhanced.parse_failed"),
-        description: String(err),
-      })
+      if (version === dialogVersion) reportParseError(err)
     } finally {
       setParsing(false)
     }
@@ -388,18 +395,20 @@ export const OfflineDownloadEnhanced = () => {
     } else {
       // Link Tab: 将 torrent 文件转换为磁力链追加到输入框
       const processFiles = async () => {
+        const version = dialogVersion
         const values: string[] = []
-        for (const file of e.dataTransfer!.files) {
+        for (const file of Array.from(e.dataTransfer!.files)) {
+          if (version !== dialogVersion) return
           if (file.name.toLowerCase().endsWith(".torrent")) {
             try {
               const buffer = await file.arrayBuffer()
-              values.push(toMagnetUrl(new Uint8Array(buffer)))
+              values.push(await toMagnetUrl(new Uint8Array(buffer)))
             } catch (err) {
-              console.error("Failed to convert torrent:", err)
+              if (version === dialogVersion) reportParseError(err)
             }
           }
         }
-        if (values.length) {
+        if (version === dialogVersion && values.length) {
           setLinkValue((prev) =>
             prev ? prev + "\n" + values.join("\n") : values.join("\n"),
           )
@@ -426,12 +435,13 @@ export const OfflineDownloadEnhanced = () => {
   // 提交链接下载
   const handleLinkSubmit = async () => {
     if (!linkValue().trim()) return
+    const version = dialogVersion
     const urls = linkValue()
       .split("\n")
       .filter((u) => u.trim())
     const resp = await submitLink(savePath(), urls, tool(), deletePolicy())
     handleRespWithNotifySuccess(resp, () => {
-      handleClose()
+      if (version === dialogVersion) handleClose()
     })
   }
 
@@ -439,6 +449,7 @@ export const OfflineDownloadEnhanced = () => {
   const handleBtSubmit = async () => {
     const info = torrentInfo()
     if (!info || !torrentData()) return
+    const version = dialogVersion
 
     setBtLoading(true)
     try {
@@ -447,6 +458,7 @@ export const OfflineDownloadEnhanced = () => {
         setRapidUploading(true)
         try {
           const resp = await torrentRapidUpload(torrentData(), savePath())
+          if (version !== dialogVersion) return
           if (resp.code === 200) {
             setRapidUploadResult("success")
             notificationService.show({
@@ -470,6 +482,7 @@ export const OfflineDownloadEnhanced = () => {
             })
           }
         } catch (err) {
+          if (version !== dialogVersion) return
           // 秒传异常，标记允许回退到普通离线下载
           setCasRapidUploadFailed(true)
           notificationService.show({
@@ -499,18 +512,23 @@ export const OfflineDownloadEnhanced = () => {
       }
 
       // 正常离线下载：将 torrent 转为磁力链提交
-      const buffer = Uint8Array.from(atob(torrentData()), (c) =>
-        c.charCodeAt(0),
-      )
-      const magnetUrl = toMagnetUrl(buffer)
-      const resp = await offlineDownload(
-        savePath(),
-        [magnetUrl],
-        tool(),
-        deletePolicy(),
-      )
+      const path = savePath()
+      const selectedTool = tool()
+      const policy = deletePolicy()
+      let magnetUrl: string
+      try {
+        const buffer = Uint8Array.from(atob(torrentData()), (c) =>
+          c.charCodeAt(0),
+        )
+        magnetUrl = await toMagnetUrl(buffer)
+      } catch (err) {
+        if (version === dialogVersion) reportParseError(err)
+        return
+      }
+      if (version !== dialogVersion || info !== torrentInfo()) return
+      const resp = await offlineDownload(path, [magnetUrl], selectedTool, policy)
       handleRespWithNotifySuccess(resp, () => {
-        handleClose()
+        if (version === dialogVersion) handleClose()
       })
     } finally {
       setBtLoading(false)
@@ -836,7 +854,7 @@ export const OfflineDownloadEnhanced = () => {
             <Button
               loading={linkLoading()}
               onClick={handleLinkSubmit}
-              disabled={!linkValue().trim()}
+              disabled={!availableTools().includes(tool()) || !linkValue().trim()}
             >
               {t("home.toolbar.offline_download_enhanced.start_download")}
             </Button>
@@ -845,7 +863,10 @@ export const OfflineDownloadEnhanced = () => {
             <Button
               loading={btLoading() || rapidUploading()}
               onClick={handleBtSubmit}
-              disabled={!torrentInfo()}
+              disabled={
+                !torrentInfo() ||
+                (!shouldUseCasRapidUpload() && !availableTools().includes(tool()))
+              }
             >
               <Show
                 when={shouldUseCasRapidUpload() && !rapidUploading()}

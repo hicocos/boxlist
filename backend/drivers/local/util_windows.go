@@ -4,7 +4,6 @@ package local
 
 import (
 	"errors"
-	"io/fs"
 	"path/filepath"
 	"syscall"
 
@@ -12,8 +11,8 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-func isHidden(f fs.FileInfo, fullPath string) bool {
-	filePath := filepath.Join(fullPath, f.Name())
+func isHidden(name, fullPath string) bool {
+	filePath := filepath.Join(fullPath, name)
 	namePtr, err := syscall.UTF16PtrFromString(filePath)
 	if err != nil {
 		return false

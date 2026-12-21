@@ -11,6 +11,13 @@
   "clear_succeeded": "Clear Succeeded",
   "retry": "Retry",
   "retry_failed": "Retry Failed",
+  "steps": {
+    "source": "Read source",
+    "list": "List folder",
+    "link": "Get source link",
+    "decompress": "Extract files",
+    "upload": "Upload file"
+  },
   "state": {
     "0": "Pending",
     "1": "Running",
@@ -59,6 +66,7 @@
       "password": "Extraction Password"
     },
     "time_elapsed": "Time Elapsed",
+    "last_step": "Last step",
     "status": "Status",
     "err": "Error"
   },

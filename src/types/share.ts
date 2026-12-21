@@ -17,7 +17,7 @@ export interface Share {
 
 export interface ShareUpdate extends Share {
   id: string
-  new_id: string
+  new_id?: string
   accessed: number
 }
 

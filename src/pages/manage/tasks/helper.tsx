@@ -2,23 +2,18 @@ import { createSignal, JSX } from "solid-js"
 import { me } from "~/store"
 import { TaskNameAnalyzer } from "./Tasks"
 import { useT } from "~/hooks"
+import { encodePath, joinBase, pathJoin, standardizePath } from "~/utils"
 
 export const getPath = (
   device: string,
   path: string,
   asLink: boolean = true,
 ): JSX.Element => {
-  const fullPath = (device === "/" ? "" : device) + path
-  const prefix = me().base_path === "/" ? "" : me().base_path
-  const accessible = fullPath.startsWith(prefix)
-  const [underline, setUnderline] = createSignal(false)
+  const fullPath = pathJoin(device, path)
+  const prefix = standardizePath(me().base_path, true)
+  const accessible = fullPath === prefix || fullPath.startsWith(prefix + "/")
   return accessible && asLink ? (
-    <a
-      style={underline() ? "text-decoration: underline" : ""}
-      onMouseOver={() => setUnderline(true)}
-      onMouseOut={() => setUnderline(false)}
-      href={fullPath.slice(prefix.length)}
-    >
+    <a href={joinBase(encodePath(fullPath.slice(prefix.length) || "/", true))}>
       {fullPath}
     </a>
   ) : (
@@ -88,7 +83,7 @@ export const getDecompressNameAnalyzer = (): TaskNameAnalyzer => {
   const t = useT()
   return {
     regex:
-      /^decompress \[(.+)]\((.*\/([^\/]+))\)\[(.+)] to \[(.+)]\((.+)\) with password <(.*)>$/,
+      /^decompress \[(.+)]\((.*\/([^\/]+))\)\[(.+)] to \[(.+)]\((.+)\)(?: with password <[\s\S]*>)?$/,
     title: (matches) => matches[3],
     attrs: {
       [t(`tasks.attr.decompress.src`)]: (matches) =>
@@ -96,7 +91,6 @@ export const getDecompressNameAnalyzer = (): TaskNameAnalyzer => {
       [t(`tasks.attr.decompress.dst`)]: (matches) =>
         getPath(matches[5], matches[6]),
       [t(`tasks.attr.decompress.inner`)]: (matches) => <p>{matches[4]}</p>,
-      [t(`tasks.attr.decompress.password`)]: (matches) => <p>{matches[7]}</p>,
     },
   }
 }

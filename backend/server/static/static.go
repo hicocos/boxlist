@@ -184,20 +184,20 @@ func Static(r *gin.RouterGroup, noRoute func(handlers ...gin.HandlerFunc)) {
 
 	if conf.Conf.Cdn == "" {
 		utils.Log.Debug("Setting up static file serving...")
-		r.Use(func(c *gin.Context) {
-			for _, folder := range folders {
-				if strings.HasPrefix(c.Request.RequestURI, fmt.Sprintf("/%s/", folder)) {
-					c.Header("Cache-Control", "public, max-age=15552000")
-				}
-			}
-		})
 		for _, folder := range folders {
 			sub, err := fs.Sub(static, folder)
 			if err != nil {
 				utils.Log.Fatalf("can't find folder: %s", folder)
 			}
 			utils.Log.Debugf("Setting up route for folder: %s", folder)
-			r.StaticFS(fmt.Sprintf("/%s/", folder), http.FS(sub))
+			files := http.FS(sub)
+			group := r.Group("/"+folder, func(c *gin.Context) {
+				c.Header("Cache-Control", "public, max-age=15552000")
+			})
+			if folder == "assets" {
+				group.Use(precompressedAssets(files))
+			}
+			group.StaticFS("/", files)
 		}
 	} else {
 		// Ensure static file redirected to CDN

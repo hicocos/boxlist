@@ -35,6 +35,7 @@ import {
 import { useFetch, useT, useUtil } from "~/hooks"
 import { getMainColor, password } from "~/store"
 import { Obj } from "~/types"
+import { uxText } from "~/utils/ux"
 import {
   pathBase,
   handleResp,
@@ -51,6 +52,7 @@ import {
 export type FolderTreeHandler = {
   setPath: Setter<string>
   startCreateFolder: () => void
+  creating: Accessor<boolean>
 }
 export interface FolderTreeProps {
   onChange: (path: string) => void
@@ -79,6 +81,7 @@ export const FolderTree = (props: FolderTreeProps) => {
   props.handle?.({
     setPath,
     startCreateFolder,
+    creating: () => creatingFolderPath() !== null,
   })
 
   return (
@@ -285,6 +288,7 @@ const FolderNameInput = (props: {
         size="sm"
         flex="1"
         onKeyDown={(e) => {
+          if (e.isComposing || e.keyCode === 229) return
           if (e.key === "Enter") {
             e.preventDefault()
             handleSubmit()
@@ -340,6 +344,7 @@ export type ModalFolderChooseProps = {
   opened: boolean
   onClose: () => void
   onSubmit?: (text: string) => void
+  validate?: (path: string) => string | undefined
   type?: string
   defaultValue?: string | (() => string)
   loading?: boolean
@@ -352,27 +357,38 @@ export const ModalFolderChoose = (props: ModalFolderChooseProps) => {
   const t = useT()
   const [value, setValue] = createSignal("/")
   const [handler, setHandler] = createSignal<FolderTreeHandler>()
+  const error = () => props.opened && props.validate?.(value())
+  const blocked = () => !!(props.loading || handler()?.creating() || error())
+  const close = () => {
+    if (!props.loading) props.onClose()
+  }
+  createEffect(
+    on(
+      () => props.opened,
+      (opened) => {
+        if (!opened) return
+        const start = props.defaultValue
+        setValue((typeof start === "function" ? start() : start) || "/")
+      },
+    ),
+  )
   createEffect(() => {
     if (!props.opened) return
     handler()?.setPath(value())
   })
-  if (typeof props.defaultValue === "function") {
-    createEffect(() => {
-      setValue((props.defaultValue as () => string)())
-    })
-  } else if (typeof props.defaultValue === "string") {
-    setValue(props.defaultValue)
-  }
   return (
     <Modal
       size="xl"
       blockScrollOnMount={false}
       opened={props.opened}
-      onClose={props.onClose}
+      onClose={close}
     >
       <ModalOverlay />
-      <ModalContent>
-        {/* <ModalCloseButton /> */}
+      <ModalContent
+        maxW="min(576px, calc(100vw - 20px))"
+        maxH="calc(100dvh - 24px)"
+        my="$3"
+      >
         <ModalHeader w="$full" css={{ overflowWrap: "break-word" }}>
           <HStack w="$full" justifyContent="space-between" alignItems="center">
             <Box css={{ overflowWrap: "break-word" }}>{props.header}</Box>
@@ -381,7 +397,7 @@ export const ModalFolderChoose = (props: ModalFolderChooseProps) => {
             </Show>
           </HStack>
         </ModalHeader>
-        <ModalBody>
+        <ModalBody maxH="50vh" overflowY="auto">
           {props.children}
           <FolderTree
             onChange={setValue}
@@ -392,20 +408,36 @@ export const ModalFolderChoose = (props: ModalFolderChooseProps) => {
         <ModalFooter
           display="flex"
           w="$full"
-          gap="$4"
+          gap="$3"
+          flexWrap="wrap"
           alignItems="flex-end"
           justifyContent="flex-end"
         >
+          <Box w="$full" fontSize="$sm" css={{ overflowWrap: "anywhere" }}>
+            <Text maxH="5em" overflowY="auto" aria-live="polite">
+              {uxText("目标目录", "Destination", "目標目錄")} · {value()}
+            </Text>
+            <Show when={error()}>
+              <Text color="$danger11" role="alert">
+                {error()}
+              </Text>
+            </Show>
+          </Box>
           <Show when={props.footerSlot}>
             <Box mr="auto">{props.footerSlot}</Box>
           </Show>
           <HStack spacing="$2">
-            <Button onClick={props.onClose} colorScheme="neutral">
+            <Button
+              onClick={close}
+              disabled={props.loading}
+              colorScheme="neutral"
+            >
               {t("global.cancel")}
             </Button>
             <Button
               loading={props.loading}
-              onClick={() => props.onSubmit?.(value())}
+              disabled={blocked()}
+              onClick={() => !blocked() && props.onSubmit?.(value())}
             >
               {t("global.ok")}
             </Button>

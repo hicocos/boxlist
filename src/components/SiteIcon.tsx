@@ -55,12 +55,15 @@ export const AssetIcon = (props: AssetIconProps) => {
     own.asset
     setFailed("")
   })
-  const retry = () => setFailed("")
-  window.addEventListener(ICON_CONFIG_EVENT, retry)
-  window.addEventListener("online", retry)
-  onCleanup(() => {
-    window.removeEventListener(ICON_CONFIG_EVENT, retry)
-    window.removeEventListener("online", retry)
+  createEffect(() => {
+    if (!failed()) return
+    const retry = () => setFailed("")
+    window.addEventListener(ICON_CONFIG_EVENT, retry)
+    window.addEventListener("online", retry)
+    onCleanup(() => {
+      window.removeEventListener(ICON_CONFIG_EVENT, retry)
+      window.removeEventListener("online", retry)
+    })
   })
   return (
     <Show

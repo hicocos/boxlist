@@ -4,7 +4,6 @@ package local
 
 import (
 	"errors"
-	"io/fs"
 	"strings"
 	"syscall"
 
@@ -12,8 +11,8 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-func isHidden(f fs.FileInfo, _ string) bool {
-	return strings.HasPrefix(f.Name(), ".")
+func isHidden(name, _ string) bool {
+	return strings.HasPrefix(name, ".")
 }
 
 func getDiskUsage(path string) (model.DiskUsage, error) {

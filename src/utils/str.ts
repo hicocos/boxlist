@@ -1,4 +1,4 @@
-import Handlebars from "handlebars"
+import { invalidFileName } from "./file-names"
 
 export const firstUpperCase = (str: string) => {
   if (!str || str.length === 0) {
@@ -137,54 +137,16 @@ export const decodeText = (data: BufferSource, encoding?: string) => {
 //   return data
 // }
 
-Handlebars.registerHelper("dateLocaleString", (date: Date) => {
-  return new Date(date).toLocaleString()
-})
-
-Handlebars.registerHelper("add", (a: any, b: any) => {
-  return a + b
-})
-
-Handlebars.registerHelper("eq", (a: any, b: any) => {
-  return a === b
-})
-
-Handlebars.registerHelper("less", (a: any, b: any) => {
-  return a < b
-})
-
-Handlebars.registerHelper("and", (a: boolean, b: boolean) => {
-  return a && b
-})
-
-Handlebars.registerHelper("or", (a: boolean, b: boolean) => {
-  return a || b
-})
-
-Handlebars.registerHelper("not", (v: boolean) => {
-  return !v
-})
-
-Handlebars.registerHelper("filename", (path: string) => {
-  return path.indexOf("/") === -1 ? path : path.slice(path.lastIndexOf("/") + 1)
-})
-
-export const matchTemplate = (
-  templateStr: string,
-  data: { [key: string]: any },
-) => {
-  const template = Handlebars.compile(templateStr)
-  return template(data)
-}
-
 export const validateFilename = (
   name: string,
 ): { valid: boolean; error?: string } => {
   if (!name || name.trim().length === 0) {
     return { valid: false, error: "empty_input" }
   }
-  const INVALID_CHARS = /[\/\\?<>*:|"]/
-  if (INVALID_CHARS.test(name)) {
+  if (name === "." || name === "..") {
+    return { valid: false, error: "reserved_filename" }
+  }
+  if (invalidFileName(name)) {
     return { valid: false, error: "invalid_filename_chars" }
   }
 

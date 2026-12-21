@@ -17,6 +17,7 @@
     "tasks": "任务",
     "upload": "上传",
     "copy": "复制",
+    "remove": "删除",
     "move": "移动",
     "decompress": "解压",
     "backup-restore": "备份和还原",

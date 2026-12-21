@@ -10,6 +10,23 @@ import { ImMoveUp } from "solid-icons/im"
 import { BiRegularRename } from "solid-icons/bi"
 import { FaSolidMagnet } from "solid-icons/fa"
 import { FiExternalLink } from "solid-icons/fi"
+import { isArchive, objStore, selectedObjs, userCan } from "~/store"
+
+export function canUseSelectionAction(
+  action: "rename" | "move" | "copy" | "delete" | "decompress",
+) {
+  if (!userCan(action)) return false
+  // Copying and extracting write to a separately chosen destination.
+  if (action === "copy") return true
+  if (action === "decompress") {
+    const items = selectedObjs()
+    return (
+      items.length > 0 &&
+      items.every((obj) => !obj.is_dir && isArchive(obj.name))
+    )
+  }
+  return !!objStore.write
+}
 
 export interface Operations {
   [key: string]: {

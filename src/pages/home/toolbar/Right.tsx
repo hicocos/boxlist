@@ -171,17 +171,7 @@ export const Right = () => {
                 class="toolbar-refresh"
                 as={RiSystemRefreshLine}
                 tips="refresh"
-                onClick={() => {
-                  // Force-refresh remains gated by write permissions.
-                  refresh(
-                    undefined,
-                    !!(
-                      (userCan("write_content") ||
-                        objStore.write_content_bypass) &&
-                      objStore.write
-                    ),
-                  )
-                }}
+                onClick={() => void refresh(undefined, true)}
               />
             </Show>
             <Show when={UserMethods.is_admin(me())}>

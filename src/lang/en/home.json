@@ -155,7 +155,7 @@
     "send_aria2": "Send to Aria2",
     "aria2_not_set": "Please set aria2 rpc url",
     "send_aria2_success": "Send to aria2 successfully",
-    "pre_package_download-tips": "Using streamsaver in the browser instead of the server for package download requires the corresponding storage to support cors, and the unsupported storage will fail.",
+    "pre_package_download-tips": "Your browser will create a ZIP of the selected items. Keep this page open. Cross-origin downloads require CORS support from the storage provider.",
     "package_download-tips": "Downloading, please wait don't close the page",
     "playlist_download": "Playlist Download",
     "upload": "Upload",
@@ -174,7 +174,7 @@
     "sequential_renaming_desc": "The new file name will have a numerical starting value appended to it, and it will be displayed sequentially by adding 1 to the starting value. Enter the new file name on the first line and the starting value on the second line. Supports {number} placeholders.",
     "sequential_renaming_input3_placeholder": "Padding zeros (optional)",
     "find_replace": "Find and Replace",
-    "find_replace_desc": "Find and Replace"
+    "find_replace_desc": "Replace the first match in each name. Replacement text is used literally."
   },
   "upload": {
     "add_as_task": "Add as task",
@@ -257,6 +257,7 @@
     }
   },
   "package_download": {
+    "empty": "The selection contains no files to download",
     "current_status": "Current Status",
     "initializing": "Initializing",
     "fetching_struct": "Fetching folder structure",
@@ -281,6 +282,13 @@
   "fetching_settings_failed": "Failed fetching settings: ",
   "get_current_user_failed": "Failed get current user: ",
   "Loading storage, please wait": "Loading storage, please wait",
+  "transfer": {
+    "copy": "Copied {{count}}",
+    "move": "Moved {{count}}",
+    "skipped": "Skipped {{count}}",
+    "removed_empty": "Empty folders removed · {{count}}",
+    "changed": "Directory or permissions changed. Select again."
+  },
   "conflict_policy": {
     "cancel_if_exists": "Cancel if file exists",
     "overwrite_existing": "Overwrite existing files",

@@ -15,8 +15,10 @@
     "future_required": "请选择未来的日期和时间。"
   },
   "id": "ID",
+  "id_taken": "该分享 ID 已被占用，请换一个。",
   "id_placeholder": "自定义ID（可选，留空则随机生成）",
   "accessed": "访问次数",
+  "access_hint": "0 表示不限次数。同一 IP 在 30 分钟内计为一次访问。",
   "max_accessed": "最大访问次数",
   "pwd": "分享码",
   "files": "分享路径",

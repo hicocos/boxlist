@@ -2,6 +2,8 @@ package op
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	stderrors "errors"
 	"io"
 	stdpath "path"
@@ -29,12 +31,23 @@ var (
 	archiveMetaG     singleflight.Group[*model.ArchiveMetaProvider]
 )
 
+// Neither cached entries nor in-flight reads may be reused across archive
+// passwords. Keep the password itself out of cache keys and debug logs.
+func archiveKey(path, innerPath, password string) string {
+	key := path + "\x00" + innerPath
+	if password == "" {
+		return key
+	}
+	digest := sha256.Sum256([]byte(password))
+	return key + "\x00" + hex.EncodeToString(digest[:])
+}
+
 func GetArchiveMeta(ctx context.Context, storage driver.Driver, path string, args model.ArchiveMetaArgs) (*model.ArchiveMetaProvider, error) {
 	if storage.Config().CheckStatus && storage.GetStorage().Status != WORK {
 		return nil, errors.WithMessagef(errs.StorageNotInit, "storage status: %s", storage.GetStorage().Status)
 	}
 	path = utils.FixAndCleanPath(path)
-	key := Key(storage, path)
+	key := archiveKey(Key(storage, path), "", args.Password)
 	fn := func() (*model.ArchiveMetaProvider, error) {
 		_, m, err := getArchiveMeta(ctx, storage, path, args)
 		if err != nil {
@@ -76,7 +89,7 @@ func GetArchiveToolAndStream(ctx context.Context, storage driver.Driver, path st
 			_ = l.Close()
 			return nil, nil, nil, errors.Errorf("failed get archive tool: the obj does not have an extension.")
 		}
-		partExt, t, err = tool.GetArchiveTool("." + ext)
+		partExt, t, err = tool.GetArchiveTool("." + strings.ToLower(ext))
 		if err == nil {
 			break
 		}
@@ -99,20 +112,14 @@ func GetArchiveToolAndStream(ctx context.Context, storage driver.Driver, path st
 	if err != nil {
 		return obj, t, ret, nil
 	}
-	for _, o := range objs {
-		submatch := partExt.PartFileFormat.FindStringSubmatch(o.GetName())
-		if submatch == nil {
-			continue
-		}
-		partIdx, e := strconv.Atoi(submatch[1])
-		if e != nil {
-			continue
-		}
-		partIdx = partIdx - partExt.SecondPartIndex + 1
-		if partIdx < 1 {
-			continue
-		}
-		p := stdpath.Join(dir, o.GetName())
+	base := strings.TrimSuffix(obj.GetName(), "."+ext)
+	parts, err := partExt.PartNames(base, objs)
+	if err != nil {
+		_ = ss.Close()
+		return nil, nil, nil, errors.WithMessagef(err, "failed to merge [%s]", path)
+	}
+	for _, part := range parts {
+		p := stdpath.Join(dir, part)
 		l1, o1, e := Link(ctx, storage, p, args)
 		if e != nil {
 			err = errors.WithMessagef(e, "failed get [%s] link", p)
@@ -124,27 +131,13 @@ func GetArchiveToolAndStream(ctx context.Context, storage driver.Driver, path st
 			err = errors.WithMessagef(e, "failed get [%s] stream", p)
 			break
 		}
-		for partIdx >= len(ret) {
-			ret = append(ret, nil)
-		}
-		ret[partIdx] = ss1
-	}
-	closeAll := func(r []*stream.SeekableStream) {
-		for _, s := range r {
-			if s != nil {
-				_ = s.Close()
-			}
-		}
+		ret = append(ret, ss1)
 	}
 	if err != nil {
-		closeAll(ret)
-		return nil, nil, nil, err
-	}
-	for i, ss1 := range ret {
-		if ss1 == nil {
-			closeAll(ret)
-			return nil, nil, nil, errors.Errorf("failed merge [%s] parts, missing part %d", path, i)
+		for _, s := range ret {
+			_ = s.Close()
 		}
+		return nil, nil, nil, err
 	}
 	return obj, t, ret, nil
 }
@@ -210,17 +203,12 @@ func ListArchive(ctx context.Context, storage driver.Driver, path string, args m
 		return nil, errors.WithMessagef(errs.StorageNotInit, "storage status: %s", storage.GetStorage().Status)
 	}
 	path = utils.FixAndCleanPath(path)
-	metaKey := Key(storage, path)
-	key := stdpath.Join(metaKey, args.InnerPath)
+	key := archiveKey(Key(storage, path), args.InnerPath, args.Password)
 	if !args.Refresh {
 		if files, ok := archiveListCache.Get(key); ok {
 			log.Debugf("use cache when list archive [%s]%s", path, args.InnerPath)
 			return files, nil
 		}
-		// if meta, ok := archiveMetaCache.Get(metaKey); ok {
-		// 	log.Debugf("use meta cache when list archive [%s]%s", path, args.InnerPath)
-		// 	return getChildrenFromArchiveMeta(meta, args.InnerPath)
-		// }
 	}
 	objs, err, _ := archiveListG.Do(key, func() ([]model.Obj, error) {
 		files, err := listArchive(ctx, storage, path, args)
@@ -236,10 +224,10 @@ func ListArchive(ctx context.Context, storage driver.Driver, path string, args m
 		model.ExtractFolder(files, storage.GetStorage().ExtractFolder)
 		if !storage.Config().NoCache {
 			if len(files) > 0 {
-				log.Debugf("set cache: %s => %+v", key, files)
+				log.Debugf("set archive cache: [%s]%s", path, args.InnerPath)
 				archiveListCache.Set(key, files, gocache.WithEx[[]model.Obj](time.Minute*time.Duration(storage.GetStorage().CacheExpiration)))
 			} else {
-				log.Debugf("del cache: %s", key)
+				log.Debugf("del archive cache: [%s]%s", path, args.InnerPath)
 				archiveListCache.Del(key)
 			}
 		}
@@ -404,7 +392,7 @@ func DriverExtract(ctx context.Context, storage driver.Driver, path string, args
 	if storage.Config().CheckStatus && storage.GetStorage().Status != WORK {
 		return nil, nil, errors.WithMessagef(errs.StorageNotInit, "storage status: %s", storage.GetStorage().Status)
 	}
-	key := stdpath.Join(Key(storage, path), args.InnerPath)
+	key := archiveKey(Key(storage, path), args.InnerPath, args.Password)
 	if ol, ok := extractCache.Get(key); ok {
 		if ol.acquire() {
 			return ol.link, ol.obj, nil

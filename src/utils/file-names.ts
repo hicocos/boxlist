@@ -1,3 +1,8 @@
+export const invalidFileName = (name: string) =>
+  name === "." ||
+  name === ".." ||
+  /[\/\\?<>*:|"\u0000-\u001f\u007f]/u.test(name)
+
 export function splitFileName(name: string, directory = false) {
   const dot = name.lastIndexOf(".")
   const hasExtension = !directory && dot > 0 && dot < name.length - 1

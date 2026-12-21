@@ -5,10 +5,10 @@ import {
   handleResp,
   handleRespWithNotifySuccess,
   makeTemplateData,
-  matchTemplate,
   notify,
   r,
 } from "~/utils"
+import { matchTemplate } from "~/utils/share-template"
 import { DeletePopover } from "../common/DeletePopover"
 import { getSetting, me } from "~/store"
 import { Show } from "solid-js"

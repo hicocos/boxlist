@@ -9,7 +9,7 @@ import {
   VStack,
 } from "@hope-ui/solid"
 import { useRouter, useT } from "~/hooks"
-import { JSXElement } from "solid-js"
+import { createSignal, JSXElement } from "solid-js"
 
 type PasswordProps = {
   title: string
@@ -22,6 +22,11 @@ type PasswordProps = {
 const Password = (props: PasswordProps) => {
   const t = useT()
   const { back } = useRouter()
+  const [value, setValue] = createSignal(props.password())
+  const submit = () => {
+    props.setPassword(value())
+    props.enterCallback()
+  }
   return (
     <VStack
       w={{
@@ -36,14 +41,16 @@ const Password = (props: PasswordProps) => {
       <Input
         autofocus={true}
         type="password"
-        value={props.password()}
+        value={value()}
+        aria-label={props.title}
         background={useColorModeValue("$neutral3", "$neutral2")()}
         onKeyDown={(e) => {
-          if (e.key === "Enter") {
-            props.enterCallback()
+          if (e.key === "Enter" && !e.isComposing && e.keyCode !== 229) {
+            e.preventDefault()
+            submit()
           }
         }}
-        onInput={(e) => props.setPassword(e.currentTarget.value)}
+        onInput={(e) => setValue(e.currentTarget.value)}
       />
       <HStack w="$full" justifyContent="space-between">
         <Flex
@@ -58,9 +65,7 @@ const Password = (props: PasswordProps) => {
           <Button colorScheme="neutral" onClick={back}>
             {t("global.back")}
           </Button>
-          <Button onClick={() => props.enterCallback()}>
-            {t("global.ok")}
-          </Button>
+          <Button onClick={submit}>{t("global.ok")}</Button>
         </HStack>
       </HStack>
     </VStack>

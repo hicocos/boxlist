@@ -36,6 +36,7 @@
   "no_support_now": "暫不支持",
   "empty_input": "請輸入",
   "unsaved_changes_confirm": "You have unsaved changes. Are you sure you want to leave?",
+  "reserved_filename": "不能使用 . 或 .. 作為檔案或資料夾名稱。",
   "invalid_filename_chars": "文件名不能包含: / \\ ? < > * : | \"",
   "invalid_regex": "正則表達式無效",
   "name": "名稱",

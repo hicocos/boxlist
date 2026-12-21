@@ -9,17 +9,20 @@ import {
   createDisclosure,
   Text,
 } from "@hope-ui/solid"
-import { createSignal, For, onCleanup, Show } from "solid-js"
+import { createMemo, createSignal, For, onCleanup, Show } from "solid-js"
 import { useFetch, usePath, useRouter, useT } from "~/hooks"
 import {
+  clearChangedHistory,
   hasSelectableTargets,
+  me,
+  selectAll,
   objStore,
   selectedObjs,
   State,
   userCan,
 } from "~/store"
-import { StoreObj } from "~/types"
-import { bus, fsRemove, handleRespWithNotifySuccess } from "~/utils"
+import { StoreObj, UserRole } from "~/types"
+import { bus, fsRemove, handleResp } from "~/utils"
 import { uxText } from "~/utils/ux"
 
 export const Delete = () => {
@@ -30,7 +33,11 @@ export const Delete = () => {
   const { pathname, isShare } = useRouter()
   const [targets, setTargets] = createSignal<StoreObj[]>([])
   const [names, setNames] = createSignal<string[]>([])
+  const [shown, setShown] = createSignal(5)
+  const folders = createMemo(() => targets().filter((obj) => obj.is_dir).length)
+  const files = () => names().length - folders()
   const [directory, setDirectory] = createSignal("")
+  const background = () => me().role !== UserRole.GUEST
   const permitted = () =>
     !isShare() &&
     !!objStore.write &&
@@ -49,6 +56,7 @@ export const Delete = () => {
     if (!selected.length) return
     setTargets([...selected])
     setNames(selected.map((obj) => obj.name))
+    setShown(5)
     setDirectory(pathname())
     onOpen()
   }
@@ -63,7 +71,7 @@ export const Delete = () => {
       size={{ "@initial": "xs", "@md": "md" }}
     >
       <ModalOverlay />
-      <ModalContent maxW="calc(100vw - 24px)">
+      <ModalContent maxW="min(480px, calc(100vw - 24px))">
         <ModalHeader>
           {uxText(
             `删除 ${names().length} 个项目？`,
@@ -71,20 +79,28 @@ export const Delete = () => {
             `刪除 ${names().length} 個項目？`,
           )}
         </ModalHeader>
-        <ModalBody>
-          <p>{t("home.toolbar.delete-tips")}</p>
+        <ModalBody maxH="55vh" overflowY="auto">
+          <p>
+            {background()
+              ? uxText(
+                  "服务器将在后台删除所选内容。关闭网页后仍会继续，可在「管理 → 任务 → 删除」查看进度。",
+                  "Deletion continues on the server after you close this page. Track it in Manage → Tasks → Delete.",
+                  "伺服器將在背景刪除所選內容。關閉網頁後仍會繼續，可在「管理 → 任務 → 刪除」查看進度。",
+                )
+              : t("home.toolbar.delete-tips")}
+          </p>
           <Text my="$2">
             {uxText(
-              `${targets().filter((obj) => obj.is_dir).length} 个文件夹，${targets().filter((obj) => !obj.is_dir).length} 个文件`,
-              `${targets().filter((obj) => obj.is_dir).length} folders, ${targets().filter((obj) => !obj.is_dir).length} files`,
-              `${targets().filter((obj) => obj.is_dir).length} 個資料夾，${targets().filter((obj) => !obj.is_dir).length} 個檔案`,
+              `${folders()} 个文件夹，${files()} 个文件`,
+              `${folders()} folders, ${files()} files`,
+              `${folders()} 個資料夾，${files()} 個檔案`,
             )}
           </Text>
           <ul style={{ "padding-left": "1.2em", "overflow-wrap": "anywhere" }}>
             <For each={names().slice(0, 5)}>{(name) => <li>{name}</li>}</For>
           </ul>
           <Show when={names().length > 5}>
-            <details>
+            <details onToggle={(e) => setShown(e.currentTarget.open ? 105 : 5)}>
               <summary style={{ "min-height": "44px", cursor: "pointer" }}>
                 {uxText(
                   `查看其余 ${names().length - 5} 项`,
@@ -95,8 +111,19 @@ export const Delete = () => {
               <ul
                 style={{ "padding-left": "1.2em", "overflow-wrap": "anywhere" }}
               >
-                <For each={names().slice(5)}>{(name) => <li>{name}</li>}</For>
+                <For each={names().slice(5, shown())}>
+                  {(name) => <li>{name}</li>}
+                </For>
               </ul>
+              <Show when={shown() < names().length}>
+                <Button
+                  size="sm"
+                  colorScheme="neutral"
+                  onClick={() => setShown((n) => n + 100)}
+                >
+                  {uxText("显示更多", "Show more", "顯示更多")}
+                </Button>
+              </Show>
             </details>
           </Show>
           <Show when={!valid()}>
@@ -126,9 +153,16 @@ export const Delete = () => {
             disabled={!valid() || loading()}
             onClick={async () => {
               if (!valid() || loading()) return
-              const resp = await ok(directory(), [...names()])
-              handleRespWithNotifySuccess(resp, () => {
-                refresh()
+              const owner = me().id
+              const resp = await ok(directory(), [...names()], background())
+              if (owner !== me().id) return
+              handleResp(resp, (task) => {
+                clearChangedHistory(directory(), names())
+                if (task) bus.emit("removal", task)
+                if (pathname() === directory()) {
+                  if (valid()) selectAll(false)
+                  if (!task) void refresh(false, true)
+                }
                 onClose()
               })
             }}

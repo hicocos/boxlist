@@ -7,6 +7,8 @@ import {
   PResp,
   FsSearchResp,
   RenameObj,
+  RemoveTask,
+  TaskInfo,
   ArchiveMeta,
   PPageResp,
   TorrentInfo,
@@ -14,6 +16,7 @@ import {
   TorrentRapidUploadResult,
 } from "~/types"
 import { r } from "."
+import { uxText } from "./ux"
 
 export const fsGet = (
   path: string = "/",
@@ -81,13 +84,19 @@ export const fsBatchRename = (
   return r.post("/fs/batch_rename", { src_dir, rename_objects })
 }
 
+export interface TransferResult {
+  tasks?: TaskInfo[]
+  completed: number
+  skipped: number
+}
+
 export const fsMove = (
   src_dir: string,
   dst_dir: string,
   names: string[],
   overwrite: boolean,
   skip_existing: boolean,
-): PEmptyResp => {
+): PResp<TransferResult> => {
   return r.post("/fs/move", {
     src_dir,
     dst_dir,
@@ -100,8 +109,8 @@ export const fsMove = (
 export const fsRecursiveMove = (
   src_dir: string,
   dst_dir: string,
-  conflict_policy: boolean,
-): PEmptyResp => {
+  conflict_policy: "cancel" | "overwrite" | "skip",
+): PResp<TransferResult | null> => {
   return r.post("/fs/recursive_move", { src_dir, dst_dir, conflict_policy })
 }
 
@@ -111,7 +120,7 @@ export const fsCopy = (
   names: string[],
   overwrite: boolean,
   merge: boolean,
-): PEmptyResp => {
+): PResp<TransferResult> => {
   return r.post("/fs/copy", {
     src_dir,
     dst_dir,
@@ -121,11 +130,16 @@ export const fsCopy = (
   })
 }
 
-export const fsRemove = (dir: string, names: string[]): PEmptyResp => {
-  return r.post("/fs/remove", { dir, names })
-}
+export const fsRemove = (
+  dir: string,
+  names: string[],
+  asTask: boolean,
+): PResp<RemoveTask | null> =>
+  r.post("/fs/remove", { dir, names, as_task: asTask })
 
-export const fsRemoveEmptyDirectory = (src_dir: string): PEmptyResp => {
+export const fsRemoveEmptyDirectory = (
+  src_dir: string,
+): PResp<{ removed: number } | null> => {
   return r.post("/fs/remove_empty_directory", { src_dir })
 }
 
@@ -200,7 +214,7 @@ export const fsArchiveDecompress = (
   cache_full = true,
   put_into_new_dir = false,
   overwrite = false,
-): PEmptyResp => {
+): PResp<{ task: TaskInfo[] }> => {
   return r.post("/fs/archive/decompress", {
     src_dir,
     dst_dir,
@@ -247,7 +261,7 @@ export const fetchText = async (
     return ts
       ? await fetchText(url, false)
       : {
-          content: `Failed to fetch ${url}: ${e}`,
+          content: `${uxText("文件读取失败", "Failed to load file", "檔案讀取失敗")} · ${e}`,
           contentType: "",
         }
   }

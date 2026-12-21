@@ -72,7 +72,7 @@ func GetSearchNodesByParent(parent string) ([]model.SearchNode, error) {
 
 var likeEscaper = strings.NewReplacer("!", "!!", "%", "!%", "_", "!_")
 
-func SearchNode(ctx context.Context, req model.SearchReq, useFullText bool) ([]model.SearchNode, int64, error) {
+func searchNodeQuery(ctx context.Context, req model.SearchReq, useFullText bool) *gorm.DB {
 	searchDB := db.WithContext(ctx).Model(&model.SearchNode{}).Where(whereInParent(req.Parent))
 	if !useFullText || conf.Conf.Database.Type == "sqlite3" {
 		for _, keyword := range strings.Fields(req.Keywords) {
@@ -90,15 +90,53 @@ func SearchNode(ctx context.Context, req model.SearchReq, useFullText bool) ([]m
 	if req.Scope != 0 {
 		searchDB = searchDB.Where("is_dir = ?", req.Scope == 1)
 	}
+	return searchDB.Order("name asc").Order(searchPathColumn("parent")).Order(searchPathColumn("name"))
+}
 
+func SearchNode(ctx context.Context, req model.SearchReq, useFullText bool) ([]model.SearchNode, int64, error) {
+	searchDB := searchNodeQuery(ctx, req, useFullText)
 	var count int64
 	if err := searchDB.Count(&count).Error; err != nil {
 		return nil, 0, errors.Wrapf(err, "failed get search items count")
 	}
+	if count == 0 || req.Page-1 > model.MaxInt/req.PerPage || int64((req.Page-1)*req.PerPage) >= count {
+		return nil, count, nil
+	}
 	var files []model.SearchNode
-	if err := searchDB.Order("name asc").Order(searchPathColumn("parent")).Order(searchPathColumn("name")).
-		Offset((req.Page - 1) * req.PerPage).Limit(req.PerPage).
+	if err := searchDB.Offset((req.Page - 1) * req.PerPage).Limit(req.PerPage).
 		Find(&files).Error; err != nil {
+		return nil, 0, err
+	}
+	return files, count, nil
+}
+
+// SearchNodeFiltered streams the ordered matches once. Only visible rows count
+// towards pagination, and only the requested page is kept in memory.
+func SearchNodeFiltered(ctx context.Context, req model.SearchReq, useFullText bool, filter func(model.SearchNode) bool) ([]model.SearchNode, int64, error) {
+	if filter == nil {
+		return SearchNode(ctx, req, useFullText)
+	}
+	rows, err := searchNodeQuery(ctx, req, useFullText).Select("parent", "name", "is_dir", "size").Rows()
+	if err != nil {
+		return nil, 0, err
+	}
+	defer rows.Close()
+	var files []model.SearchNode
+	var count int64
+	var node model.SearchNode
+	for rows.Next() {
+		if err := rows.Scan(&node.Parent, &node.Name, &node.IsDir, &node.Size); err != nil {
+			return nil, 0, err
+		}
+		if !filter(node) {
+			continue
+		}
+		if count/int64(req.PerPage) == int64(req.Page-1) {
+			files = append(files, node)
+		}
+		count++
+	}
+	if err := rows.Err(); err != nil {
 		return nil, 0, err
 	}
 	return files, count, nil

@@ -36,4 +36,6 @@ export const dict = {
   storages,
   tasks,
   users,
-}
+} satisfies typeof import("../en/entry").dict
+
+export const complete = true

@@ -1,6 +1,7 @@
 import { SideMenuItemProps } from "./SideMenu"
 import {
   BsGearFill,
+  BsTrash,
   BsPaletteFill,
   BsImages,
   BsCameraFill,
@@ -168,6 +169,13 @@ export const side_menu_items: SideMenuItem[] = [
         to: "/@manage/tasks/move",
         role: UserRole.GENERAL,
         component: lazy(() => import("./tasks/Move")),
+      },
+      {
+        title: "manage.sidemenu.remove",
+        icon: BsTrash,
+        to: "/@manage/tasks/remove",
+        role: UserRole.GENERAL,
+        component: lazy(() => import("./tasks/Remove")),
       },
       {
         title: "manage.sidemenu.decompress",

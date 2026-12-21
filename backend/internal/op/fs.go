@@ -174,15 +174,11 @@ func Get(ctx context.Context, storage driver.Driver, path string, excludeTempObj
 	refreshList := false
 	excludeTemp := utils.IsBool(excludeTempObj...)
 	if dirCacheExists {
-		files := dirCache.GetSortedObjects(storage)
-		for _, f := range files {
-			if f.GetName() == name {
-				if excludeTemp && model.ObjHasMask(f, model.Temp) {
-					refreshList = true
-					break
-				}
+		if f := dirCache.getObject(storage, name); f != nil {
+			if !excludeTemp || !model.ObjHasMask(f, model.Temp) {
 				return f, nil
 			}
+			refreshList = true
 		}
 	}
 
@@ -383,6 +379,13 @@ func MakeDir(ctx context.Context, storage driver.Driver, path string) error {
 	return err
 }
 
+func CheckTransfer(src driver.Driver, srcPath string, dst driver.Driver, dstPath string) error {
+	if checker, ok := src.(driver.TransferChecker); ok {
+		return checker.CheckTransfer(srcPath, dst, dstPath)
+	}
+	return nil
+}
+
 func Move(ctx context.Context, storage driver.Driver, srcPath, dstDirPath string) error {
 	if storage.Config().CheckStatus && storage.GetStorage().Status != WORK {
 		return errors.WithMessagef(errs.StorageNotInit, "storage status: %s", storage.GetStorage().Status)
@@ -402,6 +405,9 @@ func Move(ctx context.Context, storage driver.Driver, srcPath, dstDirPath string
 	}
 	if model.ObjHasMask(srcRawObj, model.NoMove) {
 		return errors.WithStack(errs.PermissionDenied)
+	}
+	if err := CheckTransfer(storage, srcPath, storage, stdpath.Join(dstDirPath, srcRawObj.GetName())); err != nil {
+		return err
 	}
 	srcObj := model.UnwrapObjName(srcRawObj)
 	dstDir, err := GetUnwrap(ctx, storage, dstDirPath)
@@ -425,8 +431,7 @@ func Move(ctx context.Context, storage driver.Driver, srcPath, dstDirPath string
 		return errors.WithStack(err)
 	}
 
-	notifyFileMutation(ctx, storage, srcPath)
-	notifyFileMutation(ctx, storage, stdpath.Join(dstDirPath, srcRawObj.GetName()))
+	notifyFileMutation(ctx, storage, srcPath, stdpath.Join(dstDirPath, srcRawObj.GetName()))
 	srcKey := Key(storage, srcDirPath)
 	dstKey := Key(storage, dstDirPath)
 	if !srcRawObj.IsDir() {
@@ -477,6 +482,10 @@ func Rename(ctx context.Context, storage driver.Driver, srcPath, dstName string)
 		return errors.WithStack(errs.PermissionDenied)
 	}
 	oldName := srcRawObj.GetName()
+	// Some drivers implement rename as copy followed by deletion.
+	if oldName == dstName {
+		return nil
+	}
 	srcObj := model.UnwrapObjName(srcRawObj)
 
 	var newObj model.Obj
@@ -492,8 +501,7 @@ func Rename(ctx context.Context, storage driver.Driver, srcPath, dstName string)
 		return errors.WithStack(err)
 	}
 
-	notifyFileMutation(ctx, storage, srcPath)
-	notifyFileMutation(ctx, storage, stdpath.Join(stdpath.Dir(srcPath), dstName))
+	notifyFileMutation(ctx, storage, srcPath, stdpath.Join(stdpath.Dir(srcPath), dstName))
 	dirKey := Key(storage, stdpath.Dir(srcPath))
 	if !srcRawObj.IsDir() {
 		Cache.linkCache.DeleteKey(stdpath.Join(dirKey, oldName))
@@ -538,9 +546,9 @@ func Copy(ctx context.Context, storage driver.Driver, srcPath, dstDirPath string
 	if err != nil {
 		return errors.WithMessage(err, "failed to get src object")
 	}
-	// if model.ObjHasMask(srcRawObj, model.NoCopy) {
-	// 	return errors.WithStack(errs.PermissionDenied)
-	// }
+	if err := CheckTransfer(storage, srcPath, storage, stdpath.Join(dstDirPath, srcRawObj.GetName())); err != nil {
+		return err
+	}
 	srcObj := model.UnwrapObjName(srcRawObj)
 	dstDir, err := GetUnwrap(ctx, storage, dstDirPath)
 	if err != nil {

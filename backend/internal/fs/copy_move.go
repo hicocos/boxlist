@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/OpenListTeam/OpenList/v4/internal/conf"
+	"github.com/OpenListTeam/OpenList/v4/internal/driver"
 	"github.com/OpenListTeam/OpenList/v4/internal/errs"
 	"github.com/OpenListTeam/OpenList/v4/internal/model"
 	"github.com/OpenListTeam/OpenList/v4/internal/op"
@@ -46,6 +47,7 @@ const (
 type FileTransferTask struct {
 	TaskData
 	TaskType   taskType
+	dstName    string // Only the root of a synchronous transfer can be renamed.
 	groupID    string
 	moveSource *task_group.MoveSource
 	started    atomic.Bool
@@ -140,6 +142,46 @@ func (t *FileTransferTask) startTransferGroup() {
 }
 
 func transfer(ctx context.Context, taskType taskType, srcObjPath, dstDirPath string, skipHook ...bool) (task.TaskExtensionInfo, error) {
+	return transferNamed(ctx, taskType, srcObjPath, dstDirPath, "", skipHook...)
+}
+
+// CheckTransferPaths lets batch operations reject aliases before the first
+// write. A single transfer also checks at execution, once mounts are resolved.
+func CheckTransferPaths(src, dst string) error {
+	srcStorage, srcPath, err := op.GetStorageAndActualPath(src)
+	if err != nil {
+		return err
+	}
+	checker, ok := srcStorage.(driver.TransferChecker)
+	if !ok {
+		return nil
+	}
+	dstStorage, dstPath, err := op.GetStorageAndActualPath(dst)
+	if err != nil {
+		return err
+	}
+	return checker.CheckTransfer(srcPath, dstStorage, dstPath)
+}
+
+// TransferTo targets an exact path synchronously. A copy-then-rename would
+// overwrite an unrelated file at the destination with the source's old name.
+func TransferTo(ctx context.Context, src, dst string, moving bool) error {
+	kind := copy
+	dir, name := stdpath.Dir(dst), stdpath.Base(dst)
+	if moving {
+		if stdpath.Dir(src) == dir {
+			return Rename(ctx, src, name)
+		}
+		kind = move
+	}
+	if name == stdpath.Base(src) {
+		name = ""
+	}
+	_, err := transferNamed(context.WithValue(ctx, conf.NoTaskKey, struct{}{}), kind, src, dir, name)
+	return err
+}
+
+func transferNamed(ctx context.Context, taskType taskType, srcObjPath, dstDirPath, dstName string, skipHook ...bool) (task.TaskExtensionInfo, error) {
 	srcStorage, srcObjActualPath, err := op.GetStorageAndActualPath(srcObjPath)
 	if err != nil {
 		return nil, errors.WithMessage(err, "failed get src storage")
@@ -181,7 +223,8 @@ func transfer(ctx context.Context, taskType taskType, srcObjPath, dstDirPath str
 			nativeMove = true
 		}
 	}
-	if sameStorage && (nativeCopy || nativeMove) {
+	// Native operations accept a directory and preserve the original name.
+	if sameStorage && dstName == "" && (nativeCopy || nativeMove) {
 		if utils.IsBool(skipHook...) {
 			ctx = context.WithValue(ctx, conf.SkipHookKey, struct{}{})
 		}
@@ -198,7 +241,7 @@ func transfer(ctx context.Context, taskType taskType, srcObjPath, dstDirPath str
 		}
 	}
 
-	// not in the same storage
+	// Stream transfers across storages or when a native operation can't be used.
 	t := &FileTransferTask{
 		TaskData: TaskData{
 			SrcStorage:    srcStorage,
@@ -209,6 +252,7 @@ func transfer(ctx context.Context, taskType taskType, srcObjPath, dstDirPath str
 			DstStorageMp:  dstStorage.GetStorage().MountPath,
 		},
 		TaskType: taskType,
+		dstName:  dstName,
 	}
 
 	t.startTransferGroup()
@@ -252,13 +296,20 @@ func (t *FileTransferTask) RunWithNextTaskCallback(f func(nextTask *FileTransfer
 		return errors.WithMessagef(err, "failed get src [%s] file", t.SrcActualPath)
 	}
 
+	name := srcObj.GetName()
+	if t.dstName != "" {
+		name = t.dstName
+	}
+	dstActualPath := stdpath.Join(t.DstActualPath, name)
+	if err := op.CheckTransfer(t.SrcStorage, t.SrcActualPath, t.DstStorage, dstActualPath); err != nil {
+		return err
+	}
 	if srcObj.IsDir() {
 		t.Status = "src object is dir, listing objs"
 		objs, err := op.List(t.Ctx(), t.SrcStorage, t.SrcActualPath, model.ListArgs{})
 		if err != nil {
 			return errors.WithMessagef(err, "failed list src [%s] objs", t.SrcActualPath)
 		}
-		dstActualPath := stdpath.Join(t.DstActualPath, srcObj.GetName())
 		if err := op.MakeDir(t.Ctx(), t.DstStorage, dstActualPath); err != nil {
 			return errors.WithMessagef(err, "failed to make destination directory [%s]", dstActualPath)
 		}
@@ -334,6 +385,9 @@ func (t *FileTransferTask) RunWithNextTaskCallback(f func(nextTask *FileTransfer
 	link, srcObj, err := op.Link(t.Ctx(), t.SrcStorage, t.SrcActualPath, model.LinkArgs{})
 	if err != nil {
 		return errors.WithMessagef(err, "failed get [%s] link", t.SrcActualPath)
+	}
+	if t.dstName != "" {
+		srcObj = &model.ObjWrapName{Obj: srcObj, Name: t.dstName}
 	}
 	// any link provided is seekable
 	ss, err := stream.NewSeekableStream(&stream.FileStream{

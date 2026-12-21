@@ -259,14 +259,27 @@ export const toggleCheckbox = () => {
 }
 
 export { objStore }
-// browser password
-const [_password, _setPassword] = createSignal<string>(
+// Share codes belong to a single share in this tab. Never put a directory
+// password or the previous share's code in a public download link.
+const [password, updatePassword] = createSignal(
   cookieStorage.getItem("browser-password") || "",
 )
-export { _password as password }
-export const setPassword = (password: string) => {
-  _setPassword(password)
-  cookieStorage.setItem("browser-password", password)
+let shareKey = ""
+export { password }
+export const selectPasswordScope = (share: string) => {
+  const key = share ? "share-code:" + share : ""
+  if (key === shareKey) return
+  shareKey = key
+  updatePassword(
+    (key
+      ? sessionStorage.getItem(key)
+      : cookieStorage.getItem("browser-password")) || "",
+  )
+}
+export const setPassword = (value: string) => {
+  updatePassword(value)
+  if (shareKey) sessionStorage.setItem(shareKey, value)
+  else cookieStorage.setItem("browser-password", value)
 }
 
 const getCountStr = (

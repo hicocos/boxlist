@@ -11,6 +11,13 @@
   "clear_succeeded": "清除成功項",
   "retry": "重試",
   "retry_failed": "重試失敗項",
+  "steps": {
+    "source": "讀取來源檔案",
+    "list": "讀取目錄",
+    "link": "取得來源檔案連結",
+    "decompress": "解壓縮檔案",
+    "upload": "上傳檔案"
+  },
   "state": {
     "0": "等待中",
     "1": "運行中",
@@ -59,6 +66,7 @@
       "password": "解壓密碼"
     },
     "time_elapsed": "用時",
+    "last_step": "最後步驟",
     "status": "狀態",
     "err": "錯誤"
   },

@@ -18,6 +18,7 @@ import {
   getPagination,
   objStore,
   password,
+  selectPasswordScope,
   setPassword,
   /*layout,*/ State,
   me,
@@ -38,6 +39,7 @@ import { DirectoryError } from "./DirectoryError"
 import "./directory-navigation.css"
 import { FullLoading } from "~/components/FullLoading"
 import { uxText } from "~/utils/ux"
+import { joinBase } from "~/utils/path"
 
 const Folder = lazy(() => import("./folder/Folder"))
 const File = lazy(() => import("./file/File"))
@@ -80,15 +82,21 @@ export const Obj = () => {
     cancelDirectoryRequests()
   })
   createEffect(
-    on([pathname, page, getHistoryScope], async ([pathname, page]) => {
-      recordCurrentDirectory()
-      if (searchParams["pwd"]) {
-        setPassword(searchParams["pwd"])
-      }
+    on(
+      [pathname, page, getHistoryScope, () => searchParams["pwd"]],
+      async ([pathname, page]) => {
+        recordCurrentDirectory()
+        selectPasswordScope(
+          isShare() ? joinBase("/@s", pathname.split("/")[2]) : "",
+        )
+        if (searchParams["pwd"]) {
+          setPassword(searchParams["pwd"])
+        }
 
-      useObjTitle()
-      await handlePathChange(pathname, page)
-    }),
+        useObjTitle()
+        await handlePathChange(pathname, page)
+      },
+    ),
   )
 
   const shouldShowStorageButton = createMemo(() => {
