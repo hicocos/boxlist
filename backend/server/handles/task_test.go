@@ -3,6 +3,7 @@ package handles
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -107,5 +108,113 @@ func TestArchiveTaskName(t *testing.T) {
 	tsk.Password, tsk.InnerPath = "private password", "/"
 	if got := getTaskInfo(tsk).Name; got != "decompress [/disk](/album.zip)[/] to [/disk](/output)" {
 		t.Fatal("archive task name must contain only source, member and destination")
+	}
+}
+
+type pageTestTask struct {
+	retryTestTask
+	statusReads *int
+}
+
+func (t *pageTestTask) GetName() string { return "move " + t.ID }
+func (t *pageTestTask) GetStatus() string {
+	*t.statusReads++
+	return strings.Repeat("x", 1024)
+}
+
+func TestTaskListPages(t *testing.T) {
+	old := conf.Conf
+	conf.Conf = conf.DefaultConfig(t.TempDir())
+	t.Cleanup(func() { conf.Conf = old })
+	user := &model.User{ID: 1, Username: "owner"}
+	other := &model.User{ID: 2, Username: "other"}
+	m := tache.NewManager[*pageTestTask](tache.WithRunning(false))
+	reads := 0
+	add := func(id string, owner *model.User, state tache.State) *pageTestTask {
+		task := &pageTestTask{statusReads: &reads}
+		task.ID, task.Creator, task.State = id, owner, state
+		m.Add(task)
+		return task
+	}
+	for i := range 2001 {
+		add(fmt.Sprintf("img-%04d", i), user, tache.StateSucceeded)
+	}
+	add("img-0000b", other, tache.StateSucceeded)
+	add("img-0000c", nil, tache.StateSucceeded)
+	add("err", user, tache.StateFailed)
+	a := add("aaa", user, tache.StatePending)
+	z := add("zzz", user, tache.StatePending)
+	z.State = tache.StateRunning
+	a.SetProgress(20)
+	z.SetProgress(10)
+	r := gin.New()
+	taskRoute(r.Group("/test"), m)
+	get := func(path string, code int, out any) {
+		t.Helper()
+		ctx := context.WithValue(t.Context(), conf.UserKey, user)
+		w := httptest.NewRecorder()
+		req := httptest.NewRequestWithContext(ctx, "GET", "/test/"+path, nil)
+		r.ServeHTTP(w, req)
+		var response struct {
+			Code int
+			Data json.RawMessage
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &response); err != nil || response.Code != code {
+			t.Fatalf("%s: code %d, want %d (%v)", path, response.Code, code, err)
+		}
+		if out != nil {
+			if err := json.Unmarshal(response.Data, out); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	var page taskPage
+	get("done?page=2&per_page=20", 200, &page)
+	if page.Total != 2002 || page.Succeeded != 2001 || page.Failed != 1 || len(page.Content) != 20 || page.Content[0].ID != "img-0019" || reads != 20 {
+		t.Fatalf("wrong page or read off-page details: %d, %d, %s, %d", page.Total, len(page.Content), page.Content[0].ID, reads)
+	}
+	get("done?page=2147483647&reverse=true", 200, &page)
+	if page.Page != 101 || len(page.Content) != 2 || page.Content[1].ID != "err" {
+		t.Fatal("last page or reverse order incorrect")
+	}
+	get("undone?page=1&per_page=1", 200, &page)
+	if page.Total != 2 || page.DoneTotal != 2002 || page.Content[0].ID != "zzz" {
+		t.Fatal("running priority or completed count incorrect")
+	}
+	get("undone?page=1&order_by=progress", 200, &page)
+	if page.Content[0].ID != "aaa" {
+		t.Fatal("progress order incorrect")
+	}
+	var legacy []TaskInfo
+	get("undone", 200, &legacy)
+	if len(legacy) != 2 {
+		t.Fatal("old API lost its array response")
+	}
+	user.Role = model.ADMIN
+	get("done?page=1&filter=img-000", 200, &page)
+	if page.Total != 12 || page.Failed != 0 {
+		t.Fatal("admin filter incorrect")
+	}
+	get("done?page=1&mine=true&filter=img-000", 200, &page)
+	if page.Total != 10 {
+		t.Fatal("mine included other users or ownerless tasks")
+	}
+	reads = 0
+	var selected map[string]bool
+	get("done?page=1&mine=true&filter=img-00&select=succeeded", 200, &selected)
+	if len(selected) != 100 || reads != 0 {
+		t.Fatalf("filtered batch included %d IDs, %d detail reads", len(selected), reads)
+	}
+	selected = nil
+	get("done?page=1&select=failed", 200, &selected)
+	if len(selected) != 1 || !selected["err"] {
+		t.Fatal("failed selection incorrect")
+	}
+	get("done?page=1&filter=%5B", 422, nil)
+	get("done?page=1&per_page=999999", 400, nil)
+	get("done?page=1&select=invalid", 400, nil)
+	get("done?page=1&filter=nomatch", 200, &page)
+	if page.Total != 0 || len(page.Content) != 0 || page.Page != 1 {
+		t.Fatal("empty filter result incorrect")
 	}
 }

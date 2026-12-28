@@ -52,7 +52,7 @@ func decodeDeletes(t *testing.T, r *http.Request) []string {
 		}
 		keys = append(keys, obj.Key)
 	}
-	if r.Method != "POST" || !r.URL.Query().Has("delete") || len(keys) == 0 || len(keys) > 1000 {
+	if r.Method != "POST" || !r.URL.Query().Has("delete") || len(keys) == 0 || len(keys) > deleteBatchSize {
 		t.Errorf("unexpected delete request %s %s count=%d", r.Method, r.URL, len(keys))
 	}
 	return keys
@@ -121,7 +121,7 @@ func TestRemoveBatchPaged(t *testing.T) {
 			mu.Lock()
 			defer mu.Unlock()
 			slices.Sort(deleted)
-			if batches != 2 || len(slices.Compact(deleted)) != 1003 || !slices.Contains(deleted, "vault/图 & +") || !slices.Contains(deleted, "vault/dir/空/") || !slices.Contains(deleted, "vault/dir/子目录/.openlist") {
+			if batches != (1003+deleteBatchSize-1)/deleteBatchSize || len(slices.Compact(deleted)) != 1003 || !slices.Contains(deleted, "vault/图 & +") || !slices.Contains(deleted, "vault/dir/空/") || !slices.Contains(deleted, "vault/dir/子目录/.openlist") {
 				t.Fatalf("incorrect scope or batches (%d/%d)", batches, len(deleted))
 			}
 		})
@@ -289,5 +289,52 @@ func TestRemoveBatchUnsupportedAndIncomplete(t *testing.T) {
 				t.Fatalf("unexpected result %+v %v", progress, err)
 			}
 		})
+	}
+}
+
+func TestDeletePaceSharedBeforeThrottle(t *testing.T) {
+	var calls atomic.Int32
+	d := testDeleteStore(t, func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		fmt.Fprint(w, "<DeleteResult>")
+		for _, key := range decodeDeletes(t, r) {
+			fmt.Fprintf(w, "<Deleted><Key>%s</Key></Deleted>", key)
+		}
+		fmt.Fprint(w, "</DeleteResult>")
+	})
+	objects := make([]model.Obj, deleteBatchSize+1)
+	for i := range objects {
+		name := fmt.Sprintf("key%d", i)
+		objects[i] = &model.Object{Path: "/vault/" + name, Name: name}
+	}
+	start := time.Now()
+	// Separate jobs must share the limit even before the first 429/503.
+	for _, group := range [][]model.Obj{objects[:deleteBatchSize], objects[deleteBatchSize:]} {
+		if err := d.RemoveBatch(t.Context(), "/", group, func(driver.RemoveProgress) {}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if elapsed := time.Since(start); calls.Load() != 2 || elapsed < 500*time.Millisecond {
+		t.Fatalf("sent %d requests in %s", calls.Load(), elapsed)
+	}
+}
+
+func TestDeletePaceRecoveryAndCancellation(t *testing.T) {
+	var p deletePacer
+	p.slowDown(time.Second)
+	p.slowDown(time.Second)
+	if p.spacing != 2*time.Second {
+		t.Fatalf("repeated throttle spacing = %s", p.spacing)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	before := p.next
+	if err := p.wait(ctx, 1); !errors.Is(err, context.Canceled) || !before.Equal(p.next) {
+		t.Fatal("canceled request reserved a slot")
+	}
+	p.next = time.Now()
+	p.recoverAt = time.Now().Add(-time.Second)
+	if err := p.wait(t.Context(), 1); err != nil || p.spacing != time.Second {
+		t.Fatalf("did not gradually recover: %s, %v", p.spacing, err)
 	}
 }

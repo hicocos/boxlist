@@ -22,8 +22,6 @@ import (
 	"golang.org/x/sync/errgroup"
 )
 
-const deleteBatchSize = 1000
-
 // Finish pagination before mutating any prefix. Spool only keys, so a large
 // folder needs a bounded number of pages in memory and has an exact total.
 func (d *S3) RemoveBatch(ctx context.Context, dir string, objects []model.Obj, report func(driver.RemoveProgress)) error {
@@ -59,7 +57,7 @@ func (d *S3) RemoveBatch(ctx context.Context, dir string, objects []model.Obj, r
 	root := getKey(utils.FixAndCleanPath(d.GetRootPath()), true)
 	client, bucket, v2 := d.client, d.Bucket, d.ListObjectVersion == "v2"
 	scans, scanCtx := errgroup.WithContext(ctx)
-	scans.SetLimit(4)
+	scans.SetLimit(2)
 	for _, obj := range objects {
 		if scanCtx.Err() != nil {
 			break
@@ -106,8 +104,6 @@ func (d *S3) RemoveBatch(ctx context.Context, dir string, objects []model.Obj, r
 	report(progress)
 	var firstErr error
 	record := func(deleted, failed int, err error) {
-		mu.Lock()
-		defer mu.Unlock()
 		progress.Deleted += int64(deleted)
 		progress.Failed += int64(failed)
 		if firstErr == nil {
@@ -122,15 +118,12 @@ func (d *S3) RemoveBatch(ctx context.Context, dir string, objects []model.Obj, r
 		},
 		pace: &d.deletePace,
 		notify: func(throttled bool) {
-			mu.Lock()
-			defer mu.Unlock()
 			progress.Retries++
 			progress.Throttled = progress.Throttled || throttled
 			report(progress)
 		},
 	}
-	var deletes errgroup.Group
-	deletes.SetLimit(3)
+	// Send one batch at a time so a throttle response can slow the next batch.
 	var readErr error
 	for ctx.Err() == nil {
 		var keys []string
@@ -140,12 +133,8 @@ func (d *S3) RemoveBatch(ctx context.Context, dir string, objects []model.Obj, r
 			}
 			break
 		}
-		deletes.Go(func() error {
-			deleteKeys(ctx, client, bucket, keys, record, retryer)
-			return nil
-		})
+		deleteKeys(ctx, client, bucket, keys, record, retryer)
 	}
-	deletes.Wait()
 	return errors.Join(ctx.Err(), readErr, firstErr)
 }
 
@@ -159,6 +148,7 @@ func deleteKeys(ctx context.Context, client *s3.S3, bucket string, keys []string
 		for i := range keys {
 			ids[i] = &s3.ObjectIdentifier{Key: &keys[i]}
 		}
+		retryer.keys = len(keys)
 		requestCtx, cancel := context.WithTimeout(ctx, 3*time.Minute)
 		result, err := client.DeleteObjectsWithContext(requestCtx, &s3.DeleteObjectsInput{
 			Bucket: &bucket, Delete: &s3.Delete{Objects: ids},
@@ -171,6 +161,7 @@ func deleteKeys(ctx context.Context, client *s3.S3, bucket string, keys []string
 			var apiErr awserr.Error
 			if errors.As(err, &apiErr) && (apiErr.Code() == "NotImplemented" || apiErr.Code() == "MethodNotAllowed") {
 				// Some S3-compatible stores only implement single-object DELETE.
+				retryer.keys = 1
 				for _, id := range ids {
 					if ctx.Err() != nil {
 						return

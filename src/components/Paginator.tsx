@@ -3,6 +3,7 @@ import {
   Button,
   HStack,
   IconButton,
+  Input,
   Select,
   SelectContent,
   SelectListbox,
@@ -27,6 +28,7 @@ export interface PaginatorProps {
   total: number
   defaultPageSize?: number
   maxShowPage?: number
+  pageInputLabel?: string
   setResetCallback?: (callback: () => void) => void
 }
 export const Paginator = (props: PaginatorProps) => {
@@ -63,9 +65,7 @@ export const Paginator = (props: PaginatorProps) => {
       (_, i) => page + 1 + i,
     )
   })
-  const allPages = createMemo(() => {
-    return Array.from({ length: pages() }, (_, i) => 1 + i)
-  })
+  const allPages = () => Array.from({ length: pages() }, (_, i) => 1 + i)
   const size = {
     "@initial": "sm",
     "@md": "md",
@@ -117,38 +117,68 @@ export const Paginator = (props: PaginatorProps) => {
             </Button>
           )}
         </For>
-        <Select
-          size={size}
-          variant="unstyled"
-          value={current()}
-          disabled={merged.disabled}
-          onChange={(page) => {
-            onPageChange(+page)
-          }}
+        <Show
+          when={!merged.pageInputLabel}
+          fallback={
+            <Input
+              size={size}
+              w="5rem"
+              textAlign="center"
+              inputMode="numeric"
+              aria-label={merged.pageInputLabel}
+              value={current()}
+              disabled={merged.disabled}
+              onFocus={(e) => e.currentTarget.select()}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") e.currentTarget.blur()
+              }}
+              onBlur={(e) => {
+                const target = Number(e.currentTarget.value)
+                e.currentTarget.value = String(current())
+                if (
+                  Number.isInteger(target) &&
+                  target >= 1 &&
+                  target <= pages() &&
+                  target !== current()
+                )
+                  onPageChange(target)
+              }}
+            />
+          }
         >
-          <SelectTrigger
-            as={Button}
+          <Select
             size={size}
-            width="auto"
-            px="$1"
-            variant="solid"
-            colorScheme={merged.colorScheme}
+            variant="unstyled"
+            value={current()}
+            disabled={merged.disabled}
+            onChange={(page) => {
+              onPageChange(+page)
+            }}
           >
-            <Box px={current() > 10 ? "$1_5" : "$2"}>{current()}</Box>
-            <TbSelector />
-          </SelectTrigger>
-          <SelectContent minW="80px">
-            <SelectListbox>
-              <For each={allPages()}>
-                {(page) => (
-                  <SelectOption value={page}>
-                    <SelectOptionText px="$2">{page}</SelectOptionText>
-                  </SelectOption>
-                )}
-              </For>
-            </SelectListbox>
-          </SelectContent>
-        </Select>
+            <SelectTrigger
+              as={Button}
+              size={size}
+              width="auto"
+              px="$1"
+              variant="solid"
+              colorScheme={merged.colorScheme}
+            >
+              <Box px={current() > 10 ? "$1_5" : "$2"}>{current()}</Box>
+              <TbSelector />
+            </SelectTrigger>
+            <SelectContent minW="80px">
+              <SelectListbox>
+                <For each={allPages()}>
+                  {(page) => (
+                    <SelectOption value={page}>
+                      <SelectOptionText px="$2">{page}</SelectOptionText>
+                    </SelectOption>
+                  )}
+                </For>
+              </SelectListbox>
+            </SelectContent>
+          </Select>
+        </Show>
         <For each={rightPages()}>
           {(page) => (
             <Button

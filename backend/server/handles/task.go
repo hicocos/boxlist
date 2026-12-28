@@ -42,6 +42,17 @@ func canRetryTask(t task.TaskExtensionInfo) bool {
 	return state == tache.StateFailed || (state == tache.StateCanceled && conf.Conf.Tasks.AllowRetryCanceled)
 }
 
+func taskProgress(state tache.State, progress float64) float64 {
+	// Some drivers finish a move without reporting intermediate byte counts.
+	if state == tache.StateSucceeded {
+		return 100
+	}
+	if math.IsNaN(progress) || math.IsInf(progress, 0) {
+		return 0
+	}
+	return min(100, max(0, progress))
+}
+
 func getTaskInfo[T task.TaskExtensionInfo](source T) TaskInfo {
 	var task task.TaskExtensionInfo = source
 	var removal *fs.RemoveDetails
@@ -55,13 +66,6 @@ func getTaskInfo[T task.TaskExtensionInfo](source T) TaskInfo {
 		errMsg = err.Error()
 	}
 	state := task.GetState()
-	progress := task.GetProgress()
-	// Some drivers finish a move without reporting intermediate byte counts.
-	if state == tache.StateSucceeded {
-		progress = 100
-	} else if math.IsNaN(progress) || math.IsInf(progress, 0) {
-		progress = 0
-	}
 	creatorName := ""
 	creatorRole := -1
 	if creator := task.GetCreator(); creator != nil {
@@ -77,7 +81,7 @@ func getTaskInfo[T task.TaskExtensionInfo](source T) TaskInfo {
 		CreatorRole: creatorRole,
 		State:       state,
 		Status:      task.GetStatus(),
-		Progress:    min(100, max(0, progress)),
+		Progress:    taskProgress(state, task.GetProgress()),
 		StartTime:   task.GetStartTime(),
 		EndTime:     task.GetEndTime(),
 		TotalBytes:  task.GetTotalBytes(),
@@ -87,10 +91,6 @@ func getTaskInfo[T task.TaskExtensionInfo](source T) TaskInfo {
 
 func getTaskInfos[T task.TaskExtensionInfo](tasks []T) []TaskInfo {
 	return utils.MustSliceConvert(tasks, getTaskInfo[T])
-}
-
-func argsContains[T comparable](v T, slice ...T) bool {
-	return utils.SliceContains(slice, v)
 }
 
 func getUserInfo(c *gin.Context) (bool, uint, bool) {
@@ -159,32 +159,8 @@ func taskHistoryRoutes[T task.TaskExtensionInfo](g *gin.RouterGroup, manager tas
 		}
 		common.SuccessResp(c)
 	}))
-	g.GET("/undone", func(c *gin.Context) {
-		isAdmin, uid, ok := getUserInfo(c)
-		if !ok {
-			// if there is no bug, here is unreachable
-			common.ErrorStrResp(c, "user invalid", 401)
-			return
-		}
-		common.SuccessResp(c, getTaskInfos(manager.GetByCondition(func(task T) bool {
-			// avoid directly passing the user object into the function to reduce closure size
-			return taskVisibleTo(task, isAdmin, uid) &&
-				argsContains(task.GetState(), tache.StatePending, tache.StateRunning, tache.StateCanceling,
-					tache.StateErrored, tache.StateFailing, tache.StateWaitingRetry, tache.StateBeforeRetry)
-		})))
-	})
-	g.GET("/done", func(c *gin.Context) {
-		isAdmin, uid, ok := getUserInfo(c)
-		if !ok {
-			// if there is no bug, here is unreachable
-			common.ErrorStrResp(c, "user invalid", 401)
-			return
-		}
-		common.SuccessResp(c, getTaskInfos(manager.GetByCondition(func(task T) bool {
-			return taskVisibleTo(task, isAdmin, uid) &&
-				argsContains(task.GetState(), tache.StateCanceled, tache.StateFailed, tache.StateSucceeded)
-		})))
-	})
+	g.GET("/undone", taskListHandler(manager, false))
+	g.GET("/done", taskListHandler(manager, true))
 	g.POST("/info", getTargetedHandler(manager, func(c *gin.Context, task T) {
 		common.SuccessResp(c, getTaskInfo(task))
 	}))
@@ -205,7 +181,7 @@ func taskHistoryRoutes[T task.TaskExtensionInfo](g *gin.RouterGroup, manager tas
 		}
 		manager.RemoveByCondition(func(task T) bool {
 			return taskVisibleTo(task, isAdmin, uid) &&
-				argsContains(task.GetState(), tache.StateCanceled, tache.StateFailed, tache.StateSucceeded)
+				taskFinished(task.GetState())
 		})
 		common.SuccessResp(c)
 	})
@@ -224,7 +200,7 @@ func taskHistoryRoutes[T task.TaskExtensionInfo](g *gin.RouterGroup, manager tas
 }
 
 func removeTaskRecord[T task.TaskExtensionInfo](manager task.Manager[T], t T) string {
-	if !argsContains(t.GetState(), tache.StateCanceled, tache.StateFailed, tache.StateSucceeded) {
+	if !taskFinished(t.GetState()) {
 		return "cancel the running task before removing its record"
 	}
 	manager.Remove(t.GetID())

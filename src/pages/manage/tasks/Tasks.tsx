@@ -29,7 +29,6 @@ import {
   Task,
   TaskOrderBy,
   TaskLocal,
-  TaskStateEnum,
   isRetryable,
 } from "./Task"
 import { me } from "~/store"
@@ -66,15 +65,16 @@ export interface TaskLocalSetter {
 
 export type TaskAttribute = TaskInfo & TaskViewAttribute & TaskLocalContainer
 
-const undoneStatePriority: Record<number, number> = {
-  1: 0,
-  0: 1,
-  8: 1,
-  9: 1,
-  3: 2,
-  5: 2,
-  6: 2,
+interface TaskPage {
+  content: TaskInfo[]
+  total: number
+  page: number
+  done_total: number
+  failed: number
+  succeeded: number
 }
+
+type Scope = "all" | "failed" | "succeeded"
 
 const Tasks = (
   props: TasksProps & {
@@ -84,168 +84,205 @@ const Tasks = (
   },
 ) => {
   const t = useT()
+  const url = `/task/${props.type}/${props.done}`
+  const operateName = props.done === "undone" ? "cancel" : "delete"
+  const pageSize = 20
   const [loading, setLoading] = createSignal(false)
-  let request: AbortController | undefined
-  const [tasks, setTasks] = createSignal<TaskAttribute[]>([])
+  const [error, setError] = createSignal("")
+  const [invalid, setInvalid] = createSignal(false)
+  const [result, setResult] = createSignal<TaskPage>()
+  const total = () => result()?.total ?? 0
+  const page = () => result()?.page ?? 1
+  const largeList = () => total() > pageSize * 100
+  const [rows, setRows] = createSignal<(TaskInfo & TaskViewAttribute)[]>([])
   const [orderBy, setOrderBy] = createSignal<TaskOrderBy>("name")
   const [orderReverse, setOrderReverse] = createSignal(false)
-  const sorter: Record<TaskOrderBy, (a: TaskInfo, b: TaskInfo) => number> = {
-    name: (a, b) => a.name.localeCompare(b.name),
-    creator: (a, b) => a.creator.localeCompare(b.creator),
-    state: (a, b) => a.state - b.state,
-    progress: (a, b) => b.progress - a.progress,
-  }
-  const curSorter = createMemo(() => {
-    return (a: TaskInfo, b: TaskInfo) => {
-      if (props.done === "undone" && orderBy() === "name" && !orderReverse()) {
-        const priorityDelta =
-          (undoneStatePriority[a.state] ?? 3) -
-          (undoneStatePriority[b.state] ?? 3)
-        if (priorityDelta !== 0) {
-          return priorityDelta
-        }
-      }
-      return (
-        (orderReverse() ? -1 : 1) *
-        (sorter[orderBy()](a, b) || a.id.localeCompare(b.id))
-      )
+  const [regexFilterValue, setRegexFilterValue] = createSignal("")
+  const [showOnlyMine, setShowOnlyMine] = createSignal(false)
+  const [applying, setApplying] = createSignal(false)
+  // Keep selection across pages by ID. Only explicit bulk actions need
+  // off-page IDs, never the task descriptions, paths or errors.
+  const [selected, setSelected] = createSignal(new Map<string, boolean>())
+  const [expandDefault, setExpandDefault] = createSignal(false)
+  const [exceptions, setExceptions] = createSignal(new Set<string>())
+  const expanded = (id: string) => expandDefault() !== exceptions().has(id)
+  const allExpanded = () =>
+    total() > 0 &&
+    (expandDefault() ? !exceptions().size : exceptions().size === total())
+  const expandAll = (value: boolean) =>
+    batch(() => {
+      setExpandDefault(value)
+      setExceptions(new Set<string>())
+    })
+  const curTasks = createMemo(() =>
+    rows().map((task) => ({
+      ...task,
+      local: { selected: selected().has(task.id), expanded: expanded(task.id) },
+    })),
+  )
+  const getLocalSetter = (task: TaskAttribute) => (local: TaskLocal) => {
+    if (local.selected !== task.local.selected) {
+      const next = new Map(selected())
+      if (local.selected) next.set(task.id, isRetryable(task))
+      else next.delete(task.id)
+      setSelected(next)
     }
+    if (local.expanded !== task.local.expanded) {
+      const next = new Set(exceptions())
+      if (local.expanded === expandDefault()) next.delete(task.id)
+      else next.add(task.id)
+      setExceptions(next)
+    }
+  }
+  const retryable = createMemo(() =>
+    Array.from(selected())
+      .filter(([, retry]) => retry)
+      .map(([id]) => id),
+  )
+  const allSelected = () => selected().size > 0 && selected().size === total()
+  const scopeParams = () => ({
+    filter: regexFilterValue(),
+    mine: showOnlyMine(),
   })
-  const refresh = async () => {
+  let request: AbortController | undefined
+  let doneTotal: number | undefined
+  let refreshPending = false
+  let filterTimer: ReturnType<typeof setTimeout> | undefined
+  const refresh = async (target = page()) => {
+    refreshPending = false
+    clearTimeout(filterTimer)
     request?.abort()
     request = new AbortController()
     const { signal } = request
     setLoading(true)
-    const resp = await r.get<never, Resp<TaskInfo[]>>(
-      `/task/${props.type}/${props.done}`,
-      { signal, timeout: 15000 },
-    )
-    if (signal.aborted) return
-    setLoading(false)
-    handleResp(resp, (data) => {
-      const fetchTime = Date.now()
-      const previous = new Map(tasks().map((task) => [task.id, task]))
-      const next = (data ?? []).map((task) => {
-        const last = previous.get(task.id)
-        previous.delete(task.id)
-        const unchanged = task.progress === last?.progress
-        return {
-          ...task,
-          curFetchTime: fetchTime,
-          prevFetchTime: unchanged ? last?.prevFetchTime : last?.curFetchTime,
-          prevProgress: unchanged ? last?.prevProgress : last?.progress,
-          local: last?.local ?? { selected: false, expanded: false },
-        }
-      })
-      setTasks(next)
-      if (previous.size) props.onFinish?.()
+    const resp = await r.get<never, Resp<TaskPage>>(url, {
+      signal,
+      timeout: 15000,
+      params: {
+        page: target,
+        per_page: pageSize,
+        order_by: orderBy(),
+        reverse: orderReverse(),
+        ...scopeParams(),
+      },
     })
+    if (signal.aborted) return
+    if (resp.code !== 200) {
+      setLoading(false)
+      if (resp.code === 422) setInvalid(true)
+      else {
+        setError(resp.message)
+        if (resp.code === 401) handleResp(resp)
+      }
+      return
+    }
+    const data = resp.data
+    const fetchTime = Date.now()
+    const previous = new Map(rows().map((task) => [task.id, task]))
+    const next = data.content.map((task) => {
+      const last = previous.get(task.id)
+      const unchanged = task.progress === last?.progress
+      return {
+        ...task,
+        curFetchTime: fetchTime,
+        prevFetchTime: unchanged ? last?.prevFetchTime : last?.curFetchTime,
+        prevProgress: unchanged ? last?.prevProgress : last?.progress,
+      }
+    })
+    batch(() => {
+      setError("")
+      setInvalid(false)
+      setLoading(false)
+      setResult(data)
+      if (!data.total) setSelected(new Map())
+      setRows(next)
+    })
+    if (doneTotal !== undefined && doneTotal !== data.done_total)
+      props.onFinish?.()
+    doneTotal = data.done_total
+    if (refreshPending) void refresh()
   }
   createEffect(
     on(
       () => props.revision,
-      () => void refresh(),
+      () => {
+        // Continuous completions must not keep aborting a slow history page.
+        if (loading()) refreshPending = true
+        else void refresh()
+      },
     ),
   )
-  onCleanup(() => request?.abort())
+  createEffect(
+    on(
+      [regexFilterValue, showOnlyMine],
+      () => {
+        request?.abort()
+        clearTimeout(filterTimer)
+        setInvalid(false)
+        setError("")
+        setResult(undefined)
+        setRows([])
+        setSelected(new Map())
+        expandAll(false)
+        setLoading(true)
+        filterTimer = setTimeout(() => void refresh(1), 200)
+      },
+      { defer: true },
+    ),
+  )
+  onCleanup(() => {
+    clearTimeout(filterTimer)
+    request?.abort()
+  })
   if (props.done === "undone") {
     const interval = setInterval(() => {
-      if (!loading()) void refresh()
+      if (!loading() && !invalid() && !applying()) void refresh()
     }, 2000)
     onCleanup(() => clearInterval(interval))
   }
-  const [regexFilterValue, setRegexFilterValue] = createSignal("")
-  const regexFilter = createMemo(() => {
-    try {
-      return new RegExp(regexFilterValue())
-    } catch {
-      return undefined
+
+  const matching = async (scope: Scope) => {
+    const resp = await r.get<never, Resp<Record<string, boolean>>>(url, {
+      params: { page: 1, select: scope, ...scopeParams() },
+    })
+    if (resp.code === 200) return new Map(Object.entries(resp.data))
+    handleResp(resp)
+  }
+  const selectAll = async (value: boolean) => {
+    if (!value) {
+      setSelected(new Map())
+      return
     }
-  })
-  const [showOnlyMine, setShowOnlyMine] = createSignal(false)
-  const taskFilter = createMemo(() => {
-    const regex = regexFilter()
-    const mine = showOnlyMine()
-    return (task: TaskInfo): boolean =>
-      !!regex?.test(task.name) && (!mine || task.creator === me().username)
-  })
-  const filteredTask = createMemo(() => {
-    return tasks().filter(taskFilter()).sort(curSorter())
-  })
-  const selected = createMemo(() =>
-    filteredTask().filter((task) => task.local.selected),
-  )
-  const retryable = createMemo(() => selected().filter(isRetryable))
-  const allSelected = createMemo(
-    () => selected().length > 0 && selected().length === filteredTask().length,
-  )
-  const isIndeterminate = createMemo(
-    () => selected().length > 0 && !allSelected(),
-  )
-  const selectAll = (v: boolean) =>
-    setTasks(
-      tasks().map((task) => {
-        if (taskFilter()(task)) {
-          task.local.selected = v
-        }
-        return task
-      }),
-    )
-  const allExpanded = createMemo(
-    () =>
-      filteredTask().length > 0 &&
-      filteredTask().every((task) => task.local.expanded),
-  )
-  const expandAll = (v: boolean) =>
-    setTasks(
-      tasks().map((task) => {
-        if (taskFilter()(task)) {
-          task.local.expanded = v
-        }
-        return task
-      }),
-    )
-  const failed = createMemo(() =>
-    filteredTask().filter(
-      (task) => task.state === TaskStateEnum.Failed && isRetryable(task),
-    ),
-  )
-  const succeeded = createMemo(() =>
-    filteredTask().filter((task) => task.state === TaskStateEnum.Succeeded),
-  )
-  const [applying, setApplying] = createSignal(false)
-  // Limit every bulk operation to the matching rows, including across pages.
+    setApplying(true)
+    const selection = await matching("all")
+    if (selection) setSelected(selection)
+    setApplying(false)
+  }
   const apply = async (
     action: "cancel" | "delete" | "retry",
-    scope: TaskInfo[],
+    scope: Scope | string[],
   ) => {
-    if (applying() || !scope.length) return
+    if (applying()) return
     setApplying(true)
-    const resp = await r.post<never, Resp<Record<string, string>>>(
-      `/task/${props.type}/${action}_some`,
-      scope.map((task) => task.id),
-    )
-    setApplying(false)
-    handleResp(resp, (errors) => {
-      Object.entries(errors).forEach(([id, message]) =>
-        notify.error(`${id}: ${message}`),
+    const ids = Array.isArray(scope)
+      ? scope
+      : Array.from((await matching(scope))?.keys() ?? [])
+    // Limit request bodies even for very large selections.
+    for (let i = 0; i < ids.length; i += 2000) {
+      const resp = await r.post<never, Resp<Record<string, string>>>(
+        `/task/${props.type}/${action}_some`,
+        ids.slice(i, i + 2000),
       )
-      props.onChanged()
-    })
+      handleResp(resp, (errors) => {
+        const first = Object.entries(errors)[0]
+        if (first) notify.error(`${first[0]}: ${first[1]}`)
+      })
+      if (resp.code !== 200) break
+    }
+    setApplying(false)
+    setSelected(new Map())
+    props.onChanged()
   }
-  const [page, setPage] = createSignal(1)
-  const pageSize = 20
-  createEffect(on([regexFilterValue, showOnlyMine], () => setPage(1)))
-  createEffect(() => {
-    const lastPage = Math.max(1, Math.ceil(filteredTask().length / pageSize))
-    if (page() > lastPage) setPage(lastPage)
-  })
-  const operateName = props.done === "undone" ? "cancel" : "delete"
-  const curTasks = createMemo(() => {
-    const start = (page() - 1) * pageSize
-    const end = start + pageSize
-    return filteredTask().slice(start, end)
-  })
   const itemProps = (col: TaskCol) => {
     return {
       fontWeight: "bold",
@@ -266,26 +303,16 @@ const Tasks = (
             setOrderReverse(false)
           })
         }
-        setPage(1)
+        void refresh(1)
       },
     }
-  }
-  const getLocalSetter = (id: string) => {
-    return (l: TaskLocal) =>
-      setTasks(
-        tasks().map((t) => {
-          if (t.id === id) {
-            t.local = l
-          }
-          return t
-        }),
-      )
   }
   return (
     <VStack class="task-section" w="$full" alignItems="start" spacing="$2">
       <HStack w="$full" justifyContent="space-between">
         <Heading size="lg">
-          {t(`tasks.${props.done}`)} · {filteredTask().length}
+          {t(`tasks.${props.done}`)} ·{" "}
+          {result()?.total ?? (loading() ? "…" : "—")}
         </Heading>
         <Show when={props.done === "done"}>
           <Button
@@ -298,14 +325,27 @@ const Tasks = (
           </Button>
         </Show>
       </HStack>
-      <Show when={tasks().length}>
+      <Show when={error()}>
+        <Text role="alert" color="$danger10" fontSize="$sm">
+          {error()}
+        </Text>
+      </Show>
+      <Show
+        when={
+          total() ||
+          regexFilterValue() ||
+          showOnlyMine() ||
+          (loading() && !result()) ||
+          invalid()
+        }
+      >
         <HStack class="task-tools" w="$full" gap="$2" flexWrap="wrap">
           <Show when={props.done === "done"}>
             <Show when={props.canRetry}>
               <Button
                 size="sm"
-                disabled={applying() || !failed().length}
-                onClick={() => apply("retry", failed())}
+                disabled={applying() || !result()?.failed}
+                onClick={() => apply("retry", "failed")}
               >
                 {t("tasks.retry_failed")}
               </Button>
@@ -313,16 +353,16 @@ const Tasks = (
             <Button
               size="sm"
               colorScheme="danger"
-              disabled={applying() || !filteredTask().length}
-              onClick={() => apply("delete", filteredTask())}
+              disabled={applying() || !total()}
+              onClick={() => apply("delete", "all")}
             >
               {t("global.clear")}
             </Button>
             <Button
               size="sm"
               colorScheme="success"
-              disabled={applying() || !succeeded().length}
-              onClick={() => apply("delete", succeeded())}
+              disabled={applying() || !result()?.succeeded}
+              onClick={() => apply("delete", "succeeded")}
             >
               {t("tasks.clear_succeeded")}
             </Button>
@@ -331,7 +371,7 @@ const Tasks = (
             <Button
               size="sm"
               class="task-selection"
-              data-selected={selected().length}
+              data-selected={selected().size}
               disabled={applying() || !retryable().length}
               onClick={() => apply("retry", retryable())}
             >
@@ -341,13 +381,13 @@ const Tasks = (
           <Button
             size="sm"
             class="task-selection"
-            data-selected={selected().length}
+            data-selected={selected().size}
             colorScheme="warning"
-            disabled={applying() || !selected().length}
-            onClick={() => apply(operateName, selected())}
+            disabled={applying() || !selected().size}
+            onClick={() => apply(operateName, Array.from(selected().keys()))}
           >
             {t(`tasks.${operateName}_selected`)}
-            <Show when={selected().length}> ({selected().length})</Show>
+            <Show when={selected().size}> ({selected().size})</Show>
           </Button>
           <Input
             size="sm"
@@ -356,10 +396,12 @@ const Tasks = (
             placeholder={t(`tasks.filter`)}
             value={regexFilterValue()}
             onInput={(e) => setRegexFilterValue(e.currentTarget.value)}
-            invalid={!regexFilter()}
+            invalid={invalid()}
+            disabled={applying()}
           />
           <Show when={me().role === 2}>
             <Checkbox
+              disabled={applying()}
               checked={showOnlyMine()}
               onChange={(e: any) =>
                 setShowOnlyMine(e.target.checked as boolean)
@@ -369,7 +411,7 @@ const Tasks = (
             </Checkbox>
           </Show>
         </HStack>
-        <Show when={!regexFilter()}>
+        <Show when={invalid()}>
           <Text color="$danger10" fontSize="$sm" role="alert">
             {uxText(
               "筛选表达式有误",
@@ -391,9 +433,9 @@ const Tasks = (
             <HStack class="task-name" spacing="$1">
               <Checkbox
                 aria-label={uxText("全选", "Select all", "全選")}
-                disabled={filteredTask().length === 0}
+                disabled={applying() || !total()}
                 checked={allSelected()}
-                indeterminate={isIndeterminate()}
+                indeterminate={selected().size > 0 && !allSelected()}
                 onChange={(e: any) => selectAll(e.target.checked as boolean)}
               />
               <Text {...itemProps(cols[0])} {...itemPropsSort(cols[0])}>
@@ -435,13 +477,13 @@ const Tasks = (
                 size="xs"
                 colorScheme="neutral"
                 onClick={() => expandAll(!allExpanded())}
-                disabled={filteredTask().length === 0}
+                disabled={total() === 0}
               >
                 {allExpanded() ? t(`tasks.fold_all`) : t(`tasks.expand_all`)}
               </Button>
             </Flex>
           </div>
-          <Show when={regexFilter() && !loading() && !filteredTask().length}>
+          <Show when={!invalid() && !error() && !loading() && !total()}>
             <Text p="$3" fontSize="$sm" color="$neutral11">
               {uxText("暂无任务", "No tasks", "暫無任務")}
             </Text>
@@ -450,18 +492,27 @@ const Tasks = (
             <Task
               {...task}
               {...props}
-              setLocal={getLocalSetter(task.id)}
-              onChanged={props.onChanged}
+              setLocal={getLocalSetter(task)}
+              onChanged={() => {
+                if (selected().has(task.id)) {
+                  const next = new Map(selected())
+                  next.delete(task.id)
+                  setSelected(next)
+                }
+                props.onChanged()
+              }}
             />
           ))}
         </VStack>
         <Paginator
-          total={filteredTask().length}
+          total={total()}
           current={page()}
           defaultPageSize={pageSize}
-          onChange={(p) => {
-            setPage(p)
-          }}
+          maxShowPage={largeList() ? 0 : 4}
+          pageInputLabel={
+            largeList() ? uxText("页码", "Page number", "頁碼") : undefined
+          }
+          onChange={(p) => void refresh(p)}
         />
       </Show>
     </VStack>
